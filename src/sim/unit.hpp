@@ -302,6 +302,8 @@ public:
         return standoff_order_ != 0 && !command_queue_.empty() &&
                standoff_order_ == command_queue_.front().command_id;
     }
+    void yield_to_formation(u32 requester, const Vector3& target);
+    u32 formation_yield_for() const { return formation_yield_for_; }
     bool is_moving() const { return navigator_.is_moving(); }
 
     // Economy
@@ -2051,6 +2053,7 @@ private:
     bool nav_requested_ = false;
     AirCourse course_;
     f32 nav_speed_ = 0;
+    u32 formation_yield_for_ = 0;
     f32 current_altitude_ = 0;   // actual Y offset above terrain
     f32 max_airspeed_ = 0;       // from blueprint Air.MaxAirspeed (fallback: max_speed_)
     f32 turn_rate_rad_ = 0;      // yaw rate rad/s, from Air.TurnSpeed (rad/s)

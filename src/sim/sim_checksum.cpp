@@ -492,6 +492,10 @@ void mix_navigation(Fnv& navigation, const Unit& u, bool moho_pathing) {
         navigation.mix(0x5354414eu); // "STAN"
         navigation.mix(u.standoff_order());
     }
+    if (u.formation_yield_for() != 0) {
+        navigation.mix(0x5949454cu); // "YIEL"
+        navigation.mix(u.formation_yield_for());
+    }
     navigation.mix(static_cast<u64>(u.navigator().status()));
     mix_vec(navigation, u.navigator().goal());
     mix_vec(navigation, u.velocity());

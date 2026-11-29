@@ -2568,6 +2568,8 @@ void SimState::separate_ground_units() {
                     if (j <= i) continue; // each pair once
                     const Body& b = bodies[j];
                     if (a.sub != b.sub || (a.fixed && b.fixed)) continue;
+                    if (formation_drive(a.unit->entity_id()) || formation_drive(b.unit->entity_id()) ||
+                        a.unit->formation_yield_for() || b.unit->formation_yield_for()) continue;
                     const f32 ox = a.x - b.x, oz = a.z - b.z;
                     const f32 reach_ab = a.r + b.r;
                     const f32 d2 = ox * ox + oz * oz;

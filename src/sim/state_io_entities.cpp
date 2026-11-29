@@ -1210,6 +1210,7 @@ void StateIO::save(StateWriter& w, const Unit& u) {
     w.b(bar.hide);
     w.f32v(u.ground_speed_);
     w.u32v(u.standoff_order_);
+    w.u32v(u.formation_yield_for_);
     w.f32v(u.target_speed_);
     w.f32v(u.top_speed_);
     w.b(u.drove_);
@@ -1615,6 +1616,7 @@ void StateIO::load(StateReader& r, Unit& u, SimState& sim) {
     bar.hide = r.b();
     u.ground_speed_ = r.f32v();
     u.standoff_order_ = r.u32v();
+    u.formation_yield_for_ = r.u32v();
     u.target_speed_ = r.f32v();
     u.top_speed_ = r.f32v();
     u.drove_ = r.b();

@@ -465,6 +465,10 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
             unit.note_drive(0, 0, max_speed, Unit::MotionTurn::Straight);
             return true;
         }
+        if (sim_ && sim_->avoid_formation_contact(unit, from, pos)) {
+            unit.note_drive(0, 0, max_speed, Unit::MotionTurn::Straight);
+            return true;
+        }
         unit.set_position(pos);
         unit.set_orientation(facing);
         unit.note_drive(speed, 0, max_speed, Unit::MotionTurn::Straight);
@@ -637,6 +641,11 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
         const Vector3 at = bounce(pos, level);
         unit.set_orientation(terrain ? unit.ground_stance(terrain, at.x, at.z, level).orientation
                                      : level);
+        unit.note_drive(0, 0, top, turning);
+        return true;
+    }
+    if (sim_ && sim_->avoid_formation_contact(unit, from, pos)) {
+        unit.set_orientation(facing);
         unit.note_drive(0, 0, top, turning);
         return true;
     }

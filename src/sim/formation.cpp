@@ -395,6 +395,7 @@ void column_seats(std::vector<MarchSeat>& seats, f32 spacing) {
 
 void SimState::update_formation_marches() {
     role_drives_.clear();
+    formation_sweep_reach_ = 0;
     if (!role_formations_enabled_) {
         role_marches_.clear();
         return;
@@ -405,6 +406,9 @@ void SimState::update_formation_marches() {
         auto& unit = static_cast<Unit&>(entity);
         if (unit.destroyed() || unit.is_dying() || unit.is_being_built() || !unit.is_mobile() ||
             unit.is_air_unit() || unit.parent_entity_id() != 0) return;
+        const f32 motion = std::max(std::abs(unit.ground_speed()), unit.effective_speed());
+        formation_sweep_reach_ = std::max(formation_sweep_reach_, unit.separation_radius() +
+                                           motion * static_cast<f32>(SECONDS_PER_TICK));
         const auto& orders = unit.command_queue();
         for (const auto& order : orders) {
             if (!role_move(order)) continue;
@@ -524,6 +528,111 @@ void SimState::update_formation_marches() {
             for (const Unit* member : members) role_drives_.at(member->entity_id()).arrived = true;
         }
     }
+}
+
+namespace {
+
+// The same body allowance used by ground separation. Compare the
+// relative motions, so a step can yield to a move reserved earlier in
+// this beat and cannot meet another body midway between their final poses.
+bool contact_during_step(const Unit& other, const Vector3& from, const Vector3& to, f32 reach) {
+    const Vector3 a = other.position(), b = other.pending_position();
+    const f32 dx = from.x - a.x, dz = from.z - a.z;
+    const f32 vx = to.x - b.x - dx, vz = to.z - b.z - dz;
+    const f32 close = dx * vx + dz * vz;
+    const f32 start2 = dx * dx + dz * dz;
+    // A unit already overlapping after a warp or build can walk out.
+    if (start2 < reach * reach && close >= 0) return false;
+    const f32 length2 = vx * vx + vz * vz;
+    const f32 t = length2 > 0 ? std::clamp(-close / length2, 0.0f, 1.0f) : 0;
+    const f32 x = dx + vx * t, z = dz + vz * t;
+    return x * x + z * z < reach * reach;
+}
+
+f32 time_to_step(const Unit& unit, const Vector3& from, const Vector3& to) {
+    const f32 speed = unit.effective_speed();
+    if (speed <= 0) return std::numeric_limits<f32>::infinity();
+    const f32 length = flat_distance(from, to);
+    const f32 heading = dmath::atan2(to.x - from.x, to.z - from.z);
+    const f32 turned = std::abs(std::remainder(heading - quat_yaw(unit.orientation()), 6.283185307179586f));
+    const f32 turn = unit.drive().turn_rate > 0 ? turned / unit.drive().turn_rate : 0;
+    return length / speed + turn;
+}
+
+} // namespace
+
+bool SimState::avoid_formation_contact(Unit& unit, const Vector3& from, const Vector3& to) {
+    if (role_drives_.empty() || !unit.is_mobile() || unit.is_air_unit() ||
+        unit.parent_entity_id() != 0 || flat_distance(from, to) == 0) return false;
+    const bool moving_in_formation = formation_drive(unit.entity_id()) != nullptr;
+    const bool avoiding_others = moving_in_formation || unit.formation_yield_for() != 0;
+    const auto find_contact = [&](const Unit& mover, const Vector3& start,
+                                  const Vector3& finish, bool include_all) -> Unit* {
+        const f32 radius = mover.separation_radius();
+        if (radius <= 0) return nullptr;
+        const f32 margin = radius + formation_sweep_reach_;
+        for (Entity* entity : entity_registry_.units_in_rect(
+                 std::min(start.x, finish.x) - margin, std::min(start.z, finish.z) - margin,
+                 std::max(start.x, finish.x) + margin, std::max(start.z, finish.z) + margin)) {
+            auto& other = static_cast<Unit&>(*entity);
+            if (&other == &mover || other.destroyed() || other.is_dying() ||
+                !other.is_mobile() || other.is_being_built() || other.parent_entity_id() != 0 ||
+                other.layer() != mover.layer() || other.separation_radius() <= 0) continue;
+            if (!include_all && !formation_drive(other.entity_id()) && !other.formation_yield_for())
+                continue;
+            if (contact_during_step(other, start, finish, radius + other.separation_radius()))
+                return &other;
+        }
+        return nullptr;
+    };
+    Unit* blocker = find_contact(unit, from, to, avoiding_others);
+    if (!blocker) return false;
+    if (!moving_in_formation || !unit.navigator().is_moving() ||
+        unit.navigator().sidestepping() || unit.navigator().holding()) return true;
+
+    const f32 travel = flat_distance(from, to);
+    const f32 fx = (to.x - from.x) / travel, fz = (to.z - from.z) / travel;
+    const Vector3 at = blocker->pending_position();
+    const f32 distance = unit.separation_radius() + blocker->separation_radius() + 0.5f;
+    const Vector3 rejoin{at.x + fx * distance, at.y, at.z + fz * distance};
+    const bool can_yield = unit.army() == blocker->army() && !blocker->immobile() &&
+                           blocker->effective_speed() > 0 && blocker->command_queue().empty() &&
+                           !blocker->navigator().busy() && !blocker->has_unit_state("Attacking") &&
+                           std::none_of(blocker->weapons().begin(), blocker->weapons().end(),
+                                        [](const auto& weapon) { return weapon->has_target(); });
+    f32 bypass_time = std::numeric_limits<f32>::infinity();
+    f32 yield_time = bypass_time;
+    Vector3 bypass{}, yielding{};
+    for (const f32 side : {-1.0f, 1.0f}) {
+        const Vector3 pocket{at.x - fz * distance * side, at.y, at.z + fx * distance * side};
+        const Vector3 detour{from.x - fz * distance * side, from.y, from.z + fx * distance * side};
+        const Vector3 goal = unit.navigator().goal();
+        if (formation_segment_clear(*this, unit, from, detour) &&
+            formation_segment_clear(*this, unit, detour, goal) &&
+            !find_contact(unit, from, detour, true) && !find_contact(unit, detour, goal, true)) {
+            const f32 cost = time_to_step(unit, from, detour) +
+                             flat_distance(detour, goal) / unit.effective_speed();
+            if (cost < bypass_time) {
+                bypass_time = cost;
+                bypass = detour;
+            }
+        }
+        if (can_yield && formation_segment_clear(*this, *blocker, at, pocket) &&
+            !find_contact(*blocker, at, pocket, true)) {
+            const f32 cost = time_to_step(*blocker, at, pocket) +
+                             flat_distance(from, rejoin) / unit.effective_speed();
+            if (cost < yield_time) {
+                yield_time = cost;
+                yielding = pocket;
+            }
+        }
+    }
+    if (yield_time < bypass_time) {
+        blocker->yield_to_formation(unit.entity_id(), yielding);
+    } else if (std::isfinite(bypass_time)) {
+        unit.navigator().sidestep(bypass);
+    }
+    return true;
 }
 
 FormationMember formation_member(const Unit& unit, const Vector3& position) {

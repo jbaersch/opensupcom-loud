@@ -450,6 +450,17 @@ bool Unit::approach_update(SimContext& ctx) {
 }
 
 bool Unit::tick_orders(f64 dt, SimContext& ctx, f32 econ_eff) {
+    if (formation_yield_for_ != 0) {
+        const bool free = command_queue_.empty() && !immobile_ && parent_entity_id() == 0;
+        if (free && ctx.sim && ctx.sim->formation_drive(formation_yield_for_) &&
+            navigator_.busy() && std::none_of(weapons_.begin(), weapons_.end(),
+                                             [](const auto& weapon) { return weapon->has_target(); })) {
+            nav_update();
+            return true;
+        }
+        formation_yield_for_ = 0;
+        release_navigator();
+    }
     const bool awaited = std::exchange(arm_awaited_, false);
     if (!awaited && !is_reclaiming() && !is_repairing() && !is_capturing() && !is_building() &&
         silo_assist_id_ == 0 &&

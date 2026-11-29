@@ -642,6 +642,11 @@ bool Unit::tick_dying(f32 dt, const map::Terrain* terrain) {
     return false;
 }
 
+void Unit::yield_to_formation(u32 requester, const Vector3& target) {
+    formation_yield_for_ = requester;
+    navigator_.set_goal(target);
+}
+
 bool Unit::nav_update(f32 speed_cap) {
     nav_requested_ = true;
     course_ = {};
@@ -1212,9 +1217,11 @@ bool Unit::motion_tick(f64 dt, SimContext& ctx) {
         // (CUnitMotion::Stop, then CalcMoveCommon), which puts a step onto
         // ground it won't fit back, as the drive does: it stops there.
         const Vector3& now = pending_position();
-        if (ctx.sim && ctx.sim->moho_pathing() &&
+        const bool contacted = ctx.sim && ctx.sim->avoid_formation_contact(*this, was, now);
+        const bool terrain_blocked = ctx.sim && ctx.sim->moho_pathing() &&
             ctx.sim->footprint_fits_at(footprint(), now.x, now.z) == 0 &&
-            ctx.sim->footprint_fits_at(footprint(), was.x, was.z) != 0) {
+            ctx.sim->footprint_fits_at(footprint(), was.x, was.z) != 0;
+        if (contacted || terrain_blocked) {
             set_position(was);
             set_orientation(facing);
             ground_speed_ = 0;

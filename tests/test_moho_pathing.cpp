@@ -686,6 +686,50 @@ TEST_CASE("Role formation keeps a common route with mixed speeds and resumes aft
     }
 }
 
+TEST_CASE("A friendly idle unit makes room with a move while the role formation avoids contact",
+          "[role-formations][formation]") {
+    World world(true);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    auto* first = world.make("tank", 23.5f, 48.5f);
+    auto* second = world.make("tank", 23.5f, 51.5f);
+    auto* idle = world.make("tank", 39.5f, 48.5f);
+    for (auto* unit : {first, second, idle}) {
+        unit->set_collision_shape({.type = osc::sim::CollisionShapeType::SPHERE, .sx = 0.8f});
+    }
+    idle->set_max_speed(8);
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {80.5f, 10, 50};
+    order.formation = osc::sim::kRoleLine;
+    sim.route_command({first->entity_id(), second->entity_id()}, order, true);
+    REQUIRE_FALSE(first->command_queue().empty());
+    const auto id = first->command_queue().front().command_id;
+    bool yielded = false;
+    bool penetrated = false;
+    for (int tick = 0; tick < 500 && !first->command_queue().empty(); ++tick) {
+        sim.tick();
+        yielded |= idle->formation_yield_for() != 0;
+        CHECK(idle->command_queue().empty());
+        CHECK_FALSE(idle->jostled());
+        for (auto* mover : {first, second}) {
+            if (!mover->command_queue().empty())
+                CHECK(mover->command_queue().front().command_id == id);
+            const f32 dx = mover->position().x - idle->position().x;
+            const f32 dz = mover->position().z - idle->position().z;
+            penetrated |= dx * dx + dz * dz < 1.59f * 1.59f;
+        }
+    }
+    CHECK(yielded);
+    CHECK_FALSE(penetrated);
+    CHECK(first->command_queue().empty());
+    CHECK(first->position().x > 77);
+    CHECK(second->position().x > 77);
+}
+
 namespace {
 
 void queue_move(Unit& u, f32 x, f32 z) {
