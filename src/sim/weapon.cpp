@@ -580,6 +580,10 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
         set_target_entity(retaliation);
         return;
     }
+    if (const u32 threat = sim ? sim->formation_threat_for(owner, *this) : 0; threat != 0) {
+        set_target_entity(threat);
+        return;
+    }
     const bool flier = owner.layer() == "Air";
     // A ground attack order, once its unit is in reach (Moho's attack task
     // has set the attacker's desired target): each weapon that can hit the

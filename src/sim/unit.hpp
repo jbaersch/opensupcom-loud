@@ -713,6 +713,8 @@ public:
     void observe_player_order(const UnitCommand& order, u32 tick, bool replace_queue);
     void observe_combat_hit(const Entity& attacker, f32 loss, const SimState& sim);
     u32 retaliation_target() const;
+    u32 formation_threat() const;
+    bool accepts_formation_fire() const;
     void fingerprint_combat_tactics(Fnv& fingerprint) const;
     void clear_damage_contributions() { damage_contributions_.clear(); }
 
@@ -2075,7 +2077,7 @@ private:
     struct CombatResponse {
         enum class Mode : u8 { None, FightBack, TakeCover };
         Mode mode = Mode::None;
-        u32 target = 0, started = 0, last_hit = 0, last_answer = 0, cover_checked = 0;
+        u32 target = 0, attacker = 0, started = 0, last_hit = 0, last_answer = 0, cover_checked = 0;
         Vector3 position;
     } reaction_;
     f32 current_altitude_ = 0;   // actual Y offset above terrain

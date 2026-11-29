@@ -1977,6 +1977,7 @@ void SimState::advance_tick() {
         pathfinder_->reset_request_count();
     }
 
+    update_formation_threats();
     tick_armies();
     update_formation_marches();
     tick_unit_orders();

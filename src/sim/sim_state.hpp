@@ -58,6 +58,7 @@ class BoneCache;
 class PathTables;
 class SimState;
 class Unit;
+class Weapon;
 
 /// Victory condition (game mode) governing when an army is eliminated.
 /// Maps to FA's lobby `Victory` option keys:
@@ -428,6 +429,7 @@ public:
         return it == role_drives_.end() ? nullptr : &it->second;
     }
     bool avoid_formation_contact(Unit& unit, const Vector3& from, const Vector3& to);
+    u32 formation_threat_for(const Unit& unit, const Weapon& weapon) const;
     f32 standoff_defense_reach() const { return standoff_defense_reach_; }
     bool army_has_player(i32 army) const {
         const auto sources = army_sources_.find(army);
@@ -1012,6 +1014,7 @@ private:
     /// Moho's stage B: each unit's orders, in creation order.
     void tick_unit_orders();
     void update_formation_marches();
+    void update_formation_threats();
     /// Moho's stage A (CTaskStage::UserFrame over Entity::TaskTick): each entity in the walk's
     /// order steps; an attached one waits for its parent and follows it.
     void update_entities();
@@ -1134,6 +1137,7 @@ private:
     bool role_formations_enabled_ = false;
     bool combat_reactions_enabled_ = false;
     std::map<FormationMarchKey, FormationMarch> role_marches_;
+    std::map<FormationMarchKey, std::set<u32>> role_threats_; // derived before weapons
     std::unordered_map<u32, FormationDrive> role_drives_; // rebuilt before unit orders
     f32 formation_sweep_reach_ = 0; // derived before motion
     f32 standoff_defense_reach_ = 0; // derived from the world before entities step

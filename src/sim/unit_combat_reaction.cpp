@@ -202,6 +202,7 @@ void Unit::observe_combat_hit(const Entity& attacker, f32 loss, const SimState& 
     const u32 now = sim.tick_count();
     if (reaction_.mode != CombatResponse::Mode::None) {
         reaction_.last_hit = now;
+        reaction_.attacker = attacker.entity_id();
         return;
     }
 
@@ -218,6 +219,7 @@ void Unit::observe_combat_hit(const Entity& attacker, f32 loss, const SimState& 
     reaction_ = {
         .mode = answer ? CombatResponse::Mode::FightBack : CombatResponse::Mode::TakeCover,
         .target = source,
+        .attacker = attacker.entity_id(),
         .started = now,
         .last_hit = now,
     };
@@ -283,6 +285,15 @@ u32 Unit::retaliation_target() const {
         ? reaction_.target : 0;
 }
 
+u32 Unit::formation_threat() const {
+    return accepts_formation_fire() && reaction_.mode != CombatResponse::Mode::None
+               ? reaction_.attacker : 0;
+}
+
+bool Unit::accepts_formation_fire() const {
+    return fire_state_ != 1 && insistence_.count < kFirmRepeats;
+}
+
 void Unit::fingerprint_combat_tactics(Fnv& fingerprint) const {
     const auto position = [&](const Vector3& at) {
         fingerprint.mix_f32(at.x);
@@ -303,6 +314,7 @@ void Unit::fingerprint_combat_tactics(Fnv& fingerprint) const {
     }
     fingerprint.mix(static_cast<u32>(reaction_.mode));
     fingerprint.mix(reaction_.target);
+    fingerprint.mix(reaction_.attacker);
     fingerprint.mix(reaction_.started);
     fingerprint.mix(reaction_.last_hit);
     fingerprint.mix(reaction_.last_answer);

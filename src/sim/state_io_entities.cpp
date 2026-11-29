@@ -1225,6 +1225,7 @@ void StateIO::save(StateWriter& w, const Unit& u) {
     }
     enum8(w, u.reaction_.mode);
     w.u32v(u.reaction_.target);
+    w.u32v(u.reaction_.attacker);
     w.u32v(u.reaction_.started);
     w.u32v(u.reaction_.last_hit);
     w.u32v(u.reaction_.last_answer);
@@ -1650,6 +1651,7 @@ void StateIO::load(StateReader& r, Unit& u, SimState& sim) {
     }
     u.reaction_.mode = enum8<Unit::CombatResponse::Mode>(r);
     u.reaction_.target = r.u32v();
+    u.reaction_.attacker = r.u32v();
     u.reaction_.started = r.u32v();
     u.reaction_.last_hit = r.u32v();
     u.reaction_.last_answer = r.u32v();

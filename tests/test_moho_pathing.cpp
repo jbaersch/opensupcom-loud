@@ -4,6 +4,7 @@
 // each target and refused ground it won't fit.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "blueprints/blueprint_store.hpp"
 #include "blueprints/footprint.hpp"
@@ -688,7 +689,9 @@ TEST_CASE("Role formation keeps a common route with mixed speeds and resumes aft
 
 TEST_CASE("A friendly idle unit makes room with a move while the role formation avoids contact",
           "[role-formations][formation]") {
-    World world(true);
+    const bool moho = GENERATE(false, true);
+    CAPTURE(moho);
+    World world(moho);
     auto& sim = world.sim;
     osc::sim::GameSetup setup;
     setup.options.set_bool("OpenSupComRoleFormations", true);
@@ -728,6 +731,51 @@ TEST_CASE("A friendly idle unit makes room with a move while the role formation 
     CHECK(first->command_queue().empty());
     CHECK(first->position().x > 77);
     CHECK(second->position().x > 77);
+}
+
+TEST_CASE("A role line passes a narrow gap at the slowest member's pace",
+          "[role-formations][formation]") {
+    const bool moho = GENERATE(false, true);
+    CAPTURE(moho);
+    World world(moho);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    wall_with_gap(world, 70, 75);
+    auto* fast = world.make("tank", 24.5f, 69.5f);
+    auto* slow = world.make("bigtank", 24.5f, 75.5f);
+    fast->set_max_speed(8);
+    slow->set_max_speed(2);
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {95.5f, 10, 72.5f};
+    order.formation = osc::sim::kRoleLine;
+    sim.route_command({fast->entity_id(), slow->entity_id()}, order, true);
+    REQUIRE_FALSE(fast->command_queue().empty());
+    REQUIRE_FALSE(slow->command_queue().empty());
+    f32 lead = 0;
+    bool fitted = true;
+    for (int tick = 0; tick < 900 &&
+         (!fast->command_queue().empty() || !slow->command_queue().empty()); ++tick) {
+        sim.tick();
+        lead = std::max(lead, std::abs(fast->position().x - slow->position().x));
+        for (auto* member : {fast, slow}) {
+            fitted &= sim.footprint_fits_at(member->footprint(), member->position().x,
+                                          member->position().z) != 0;
+        }
+    }
+    CHECK(fitted);
+    const auto a = fast->position();
+    const auto b = slow->position();
+    CAPTURE(a.x, a.z, b.x, b.z, fast->navigator().goal().x, fast->navigator().goal().z,
+            slow->navigator().goal().x, slow->navigator().goal().z);
+    CHECK(lead < 12);
+    CHECK(fast->command_queue().empty());
+    CHECK(slow->command_queue().empty());
+    CHECK(fast->position().x > 92);
+    CHECK(slow->position().x > 92);
 }
 
 namespace {

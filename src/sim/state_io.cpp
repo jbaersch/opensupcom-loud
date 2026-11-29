@@ -26,7 +26,7 @@ namespace osc::sim {
 namespace {
 
 constexpr char kMagic[8] = {'O', 'S', 'C', 'S', 'I', 'M', '0', '1'};
-constexpr u32 kVersion = 81; // 2: entities' wanted loops (M216b); 3: emitter overrides (M214d);
+constexpr u32 kVersion = 82; // 2: entities' wanted loops (M216b); 3: emitter overrides (M214d);
                              // 4: jammers' fake blips (M215e); 5: intel handles (M215g);
                              // 6: weapons' lead physics;
                              // 7: unit cap costs, the army's cap exemption, build cap waits;
@@ -109,6 +109,7 @@ constexpr u32 kVersion = 81; // 2: entities' wanted loops (M216b); 3: emitter ov
                              // 79: role march subgroups and actual member progress
                              // 80: voluntary yielding for role formations
                              // 81: combat reactions and repeated player orders
+                             // 82: the hostile target a unit shares with its formation
 
 
 // Past any game's ids (entities_ is indexed by id: a late game's runs to a
@@ -567,6 +568,7 @@ void StateIO::load(StateReader& r, SimState& sim) {
     sim.role_formations_enabled_ = r.b();
     sim.combat_reactions_enabled_ = r.b();
     sim.role_drives_.clear();
+    sim.role_threats_.clear();
     sim.role_marches_.clear();
     const size_t marches = r.size(33);
     for (size_t i = 0; i < marches; ++i) {

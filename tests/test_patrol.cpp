@@ -831,6 +831,66 @@ TEST_CASE("Take Cover keeps the move queued and resumes after the fire stops",
     CHECK(tank->position().x > 65);
 }
 
+TEST_CASE("A role group covers its retreating member without abandoning the shared move",
+          "[bar-tactics][formation]") {
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    flat(sim);
+    two_armies(sim);
+    sim.build_intel_grids();
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComCombatReactions", true);
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+
+    Unit* pressured = walker(sim, 35, 11);
+    Unit* wing = walker(sim, 35, 17);
+    Unit* solo = walker(sim, 35, 23);
+    for (auto* member : {pressured, wing, solo}) {
+        member->set_motion_type("RULEUMT_Land");
+        member->set_max_health(1000);
+        member->set_health(1000);
+        auto gun = std::make_unique<osc::sim::Weapon>();
+        gun->max_range = member == pressured ? 5 : 30;
+        gun->damage = 1;
+        member->add_weapon(std::move(gun));
+    }
+    const Unit* nearby = still(sim, 1, 43, 21);
+    const Unit* attacker = still(sim, 1, 60, 12);
+    Unit* provider = still(sim, 0, 25, 11);
+    auto shield = std::make_unique<osc::sim::Shield>();
+    shield->owner_id = provider->entity_id();
+    shield->size = 8;
+    shield->is_on = true;
+    provider->set_shield_entity_id(sim.entity_registry().register_entity(std::move(shield)));
+
+    osc::sim::UnitCommand move;
+    move.type = CommandType::Move;
+    move.target_pos = {90, 0, 14};
+    move.formation = osc::sim::kRoleLine;
+    sim.set_human_input_active(true);
+    sim.route_player_command({pressured->entity_id(), wing->entity_id()}, move, true);
+    sim.set_human_input_active(false);
+    sim.tick();
+    sim.tick();
+    REQUIRE_FALSE(wing->command_queue().empty());
+    const auto id = wing->command_queue().front().command_id;
+    REQUIRE(wing->weapons().front()->target_entity_id == nearby->entity_id());
+    REQUIRE(solo->weapons().front()->target_entity_id == nearby->entity_id());
+
+    pressured->observe_combat_hit(*attacker, 25, sim);
+    pressured->observe_combat_hit(*attacker, 25, sim);
+    sim.tick();
+    CHECK(wing->weapons().front()->target_entity_id == attacker->entity_id());
+    CHECK(solo->weapons().front()->target_entity_id == nearby->entity_id());
+    REQUIRE_FALSE(wing->command_queue().empty());
+    CHECK(wing->command_queue().front().command_id == id);
+    REQUIRE_FALSE(pressured->command_queue().empty());
+    CHECK(pressured->command_queue().front().command_id == id);
+}
+
 TEST_CASE("A commander on attack-move leaves the reclaiming to others; on patrol it reclaims",
           "[patrol][attack-move]") {
     // Moho's patrol task in formation, as an attack-move's always is: COMMAND

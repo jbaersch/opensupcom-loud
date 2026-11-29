@@ -274,6 +274,8 @@ std::vector<Vector3> plan_formation_route(SimState& sim, const std::vector<Unit*
 
 namespace {
 
+constexpr f32 kMarchArrivalTolerance = 0.6f;
+
 bool role_move(const UnitCommand& order) {
     return order.formed && is_role_formation(order.formation) &&
            (order.type == CommandType::Move || order.type == CommandType::AggressiveMove);
@@ -311,6 +313,11 @@ public:
             if (dx * nz != dz * nx || dx * nx + dz * nz <= 0) return distances_[next];
         }
         return length();
+    }
+
+    bool turns_between(f32 start, f32 end) const {
+        const f32 corner = corner_after(start);
+        return corner < length() && corner <= end;
     }
 
     Vector3 slot(f32 distance, f32 across) const {
@@ -392,6 +399,36 @@ void column_seats(std::vector<MarchSeat>& seats, f32 spacing) {
 }
 
 } // namespace
+
+void SimState::update_formation_threats() {
+    role_threats_.clear();
+    if (!role_formations_enabled_ || !combat_reactions_enabled_) return;
+    entity_registry_.for_each_unit([&](Entity& entity) {
+        const auto& unit = static_cast<const Unit&>(entity);
+        const auto& q = unit.command_queue();
+        if (unit.destroyed() || unit.is_dying() || q.empty() || !role_move(q.front())) return;
+        if (const u32 attacker = unit.formation_threat(); attacker != 0) {
+            role_threats_[march_id(unit, q.front())].insert(attacker);
+        }
+    });
+}
+
+u32 SimState::formation_threat_for(const Unit& unit, const Weapon& weapon) const {
+    const auto& q = unit.command_queue();
+    if (role_threats_.empty() || q.empty() || !role_move(q.front()) ||
+        !unit.accepts_formation_fire() || !weapon.is_standoff_weapon()) return 0;
+    const auto group = role_threats_.find(march_id(unit, q.front()));
+    if (group == role_threats_.end()) return 0;
+    for (const u32 id : group->second) {
+        const Entity* attacker = entity_registry_.find(id);
+        if (attacker && (recon_of(*attacker, static_cast<u32>(unit.army())) &
+                         (kReconLOS | kReconOmni)) &&
+            weapon.in_firing_range(unit, *attacker) && weapon.can_target(unit, *attacker, this)) {
+            return id;
+        }
+    }
+    return 0;
+}
 
 void SimState::update_formation_marches() {
     role_drives_.clear();
@@ -475,24 +512,46 @@ void SimState::update_formation_marches() {
             continue;
         }
         auto seats = march_seats(members);
+        f32 depth = 0;
+        for (const auto& seat : seats) depth = std::max(depth, std::abs(seat.along));
+        const f32 column_depth = 0.5f * static_cast<f32>(seats.size() - 1) * spacing;
+        depth = std::max(depth, column_depth);
+        const bool turning = route.turns_between(march.progress - depth - spacing,
+                                                 march.progress + depth + spacing);
         const auto width_clear = [&](const auto& seat) {
             const auto start = route.slot(march.progress + seat.along, seat.across);
             const auto end = route.slot(std::min(route.length(), march.progress + spacing)
                                             + seat.along, seat.across);
             if (!formation_segment_clear(*this, *seat.unit, start, end)) return false;
-            return !march.column ||
-                   formation_segment_clear(*this, *seat.unit, seat.unit->position(), end);
+            if (!march.column) return true;
+            const auto at = seat.unit->position();
+            // Keep the whole column together through a constriction. A
+            // member near its exit may have a clear diagonal to the far
+            // preview slot while the lateral step at its own pose is blocked.
+            const f32 behind = std::max(0.0f, march.progress - depth - spacing);
+            const auto exit = route.slot(behind + seat.along, seat.across);
+            return formation_segment_clear(*this, *seat.unit, exit, start) &&
+                   formation_segment_clear(*this, *seat.unit, at, start);
         };
         const bool column_required = members.front()->command_queue().front().formation == kRoleColumn;
-        march.column = column_required || !std::all_of(seats.begin(), seats.end(), width_clear);
+        march.column = column_required || turning || !std::all_of(seats.begin(), seats.end(), width_clear);
         if (march.column) column_seats(seats, spacing);
 
         f32 slowest = route.length();
         for (const auto& seat : seats) {
             auto [tracked, fresh] = march.member_progress.try_emplace(seat.unit->entity_id(), 0);
             if (fresh) tracked->second = march.progress + seat.along;
-            const f32 progress = route.progress(seat.unit->position(), tracked->second,
-                                                spacing + std::abs(seat.across));
+            const auto at = seat.unit->position();
+            f32 progress = route.progress(at, tracked->second, spacing + std::abs(seat.across));
+            const f32 corner = route.corner_after(std::min(progress, tracked->second));
+            if (corner < route.length() &&
+                flat_distance(at, route.slot(corner, seat.across)) <= kMarchArrivalTolerance) {
+                const auto outgoing = route.slot(std::min(corner + spacing, route.corner_after(corner)),
+                                                 seat.across);
+                if (formation_segment_clear(*this, *seat.unit, at, outgoing)) {
+                    progress = std::max(progress, corner);
+                }
+            }
             tracked->second = progress;
             slowest = std::min(slowest, progress - seat.along);
         }
@@ -519,10 +578,10 @@ void SimState::update_formation_marches() {
             drive.pace = pace;
             // A member already ahead can brake in its current slot.
             const f32 error = flat_distance(seat.unit->position(), target);
-            drive.waiting = error <= widest * 0.5f ||
+            drive.waiting = error <= kMarchArrivalTolerance ||
                             (progress > target_progress && lead < route.length());
             drive.assembling = march.progress <= spacing || finishing;
-            all_arrived &= final_slot && error <= widest * 0.5f;
+            all_arrived &= final_slot && error <= kMarchArrivalTolerance;
         }
         if (all_arrived) {
             for (const Unit* member : members) role_drives_.at(member->entity_id()).arrived = true;
