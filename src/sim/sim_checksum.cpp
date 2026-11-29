@@ -382,6 +382,7 @@ void mix_command(Fnv& orders, const UnitCommand& cmd, bool need_unpack) {
         orders.mix(0x47415244u); // "GARD"
         orders.mix((cmd.from_guard ? 1u : 0u) | (cmd.guard_returning ? 2u : 0u));
     }
+    if (cmd.from_station_assist) orders.mix(0x53544153u); // "STAS"
     // A guard's or patrol's fight's leash, only once it has one.
     const Vector3& anchor = cmd.leash_anchor_pos;
     if (cmd.leash_armed || cmd.leash_anchor_id != 0 || anchor.x != 0 || anchor.y != 0 ||
@@ -495,6 +496,7 @@ void mix_navigation(Fnv& navigation, const Unit& u, bool moho_pathing, bool comb
     if (u.formation_yield_for() != 0) {
         navigation.mix(0x5949454cu); // "YIEL"
         navigation.mix(u.formation_yield_for());
+        navigation.mix(u.formation_yield_order());
     }
     navigation.mix(static_cast<u64>(u.navigator().status()));
     mix_vec(navigation, u.navigator().goal());
@@ -575,6 +577,8 @@ SimState::ChecksumParts SimState::checksum_parts() const {
             armies.mix_f32(march.progress);
             armies.mix(march.retry_tick);
             armies.mix(march.column);
+            armies.mix(march.replan);
+            armies.mix(march.partial);
             armies.mix(march.route.size());
             for (const auto& point : march.route) mix_vec(armies, point);
             armies.mix(march.member_progress.size());

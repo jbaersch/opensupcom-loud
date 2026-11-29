@@ -13,6 +13,7 @@
 #include "sim/prop.hpp"
 #include "sim/shield.hpp"
 #include "sim/sim_state.hpp"
+#include "sim/state_io.hpp"
 #include "sim/unit.hpp"
 #include "sim/weapon.hpp"
 
@@ -226,6 +227,105 @@ TEST_CASE("A ground guard builds nearby unfinished allies then searches for more
     CHECK(world.lua.do_string("assert(AreaCompletions == 1)").ok());
     REQUIRE(worker->guard_order());
     CHECK(worker->guard_order()->command_id == 91);
+}
+
+TEST_CASE("An engineering station assists and repairs inside its configured area",
+          "[area-assist][station-assist]") {
+    AreaWorld world;
+    world.sim.set_alliance(0, 1, osc::sim::Alliance::Ally);
+    auto* station = world.unit(60, 60);
+    station->add_category("STATIONASSISTPOD");
+    station->add_category("REPAIR");
+    station->set_build_rate(10);
+    station->set_max_build_distance(8);
+    station->set_guard_scan_radius(14);
+    station->set_auto_mode(true);
+    station->economy().production_active = false;
+    auto* site = world.unit(64, 60, 1);
+    site->set_fraction_complete(0.25f);
+    site->set_is_being_built(true);
+    site->set_health(250);
+    auto* damaged = world.unit(67, 60);
+    damaged->set_health(100);
+    auto* enemy = world.unit(57, 60, 2);
+    enemy->set_health(100);
+    auto* out_of_reach = world.unit(73, 60);
+    out_of_reach->set_health(100);
+
+    world.tick(8);
+    REQUIRE(station->build_target_id() == site->entity_id());
+    REQUIRE(station->command_queue().front().from_station_assist);
+    std::vector<osc::u8> saved_order;
+    osc::sim::StateWriter writer{saved_order};
+    osc::sim::StateIO::save(writer, station->command_queue().front());
+    osc::sim::StateReader reader{saved_order};
+    UnitCommand restored;
+    osc::sim::StateIO::load(reader, restored);
+    CHECK(reader.ok());
+    CHECK(reader.at_end());
+    CHECK(restored.from_station_assist);
+    CHECK(restored.target_id == site->entity_id());
+    CHECK(site->fraction_complete() > 0.25f);
+    for (int i = 0; i < 300 && (site->is_being_built() || damaged->health() < 1000); ++i)
+        world.tick();
+    CHECK_FALSE(site->is_being_built());
+    CHECK(damaged->health() == 1000);
+    CHECK(enemy->health() == 100);
+    CHECK(out_of_reach->health() == 100);
+    CHECK(station->position().x == 60);
+}
+
+TEST_CASE("An engineering station stops automatic work for toggles and manual orders",
+          "[area-assist][station-assist]") {
+    AreaWorld world;
+    auto* station = world.unit(60, 60);
+    station->add_category("STATIONASSISTPOD");
+    station->add_category("REPAIR");
+    station->set_build_rate(10);
+    station->set_max_build_distance(12.5f);
+    station->set_guard_scan_radius(15);
+    station->set_auto_mode(true);
+    auto* first = world.unit(64, 60);
+    first->set_health(100);
+    auto* manual = world.unit(68, 60);
+    manual->set_health(100);
+    lua_rawgeti(world.lua.raw(), LUA_REGISTRYINDEX, station->lua_table_ref());
+    lua_setglobal(world.lua.raw(), "AssistStation");
+
+    world.tick(8);
+    REQUIRE(station->repair_target_id() == first->entity_id());
+    REQUIRE(world.lua.do_string(
+        "AssistStation:SetScriptBit('RULEUTC_ProductionToggle', true)").ok());
+    world.tick();
+    CHECK_FALSE(station->is_repairing());
+    CHECK(station->command_queue().empty());
+    const float stopped_health = first->health();
+    world.tick(12);
+    CHECK(first->health() == stopped_health);
+    REQUIRE(world.lua.do_string(
+        "AssistStation:SetScriptBit('RULEUTC_ProductionToggle', false)").ok());
+    world.tick(8);
+    REQUIRE(station->repair_target_id() == first->entity_id());
+
+    // Repair retains already started work beyond its acquisition reach.
+    first->set_position({80, kY, 60});
+    world.tick(2);
+    CHECK(station->repair_target_id() == first->entity_id());
+
+    UnitCommand explicit_repair;
+    explicit_repair.type = CommandType::Repair;
+    explicit_repair.target_id = manual->entity_id();
+    explicit_repair.target_pos = manual->position();
+    explicit_repair.command_id = world.sim.next_command_id();
+    station->push_command(explicit_repair, false);
+    world.tick();
+    REQUIRE(station->repair_target_id() == manual->entity_id());
+    CHECK_FALSE(station->command_queue().front().from_station_assist);
+    station->set_auto_mode(false);
+    world.tick(150);
+    CHECK(manual->health() == 1000);
+    CHECK(first->health() < 1000);
+    CHECK(station->command_queue().empty());
 }
 
 TEST_CASE("Point assist searches a box around the guard point and ranks by worker distance",

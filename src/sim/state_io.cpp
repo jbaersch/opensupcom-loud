@@ -26,7 +26,7 @@ namespace osc::sim {
 namespace {
 
 constexpr char kMagic[8] = {'O', 'S', 'C', 'S', 'I', 'M', '0', '1'};
-constexpr u32 kVersion = 82; // 2: entities' wanted loops (M216b); 3: emitter overrides (M214d);
+constexpr u32 kVersion = 84; // 2: entities' wanted loops (M216b); 3: emitter overrides (M214d);
                              // 4: jammers' fake blips (M215e); 5: intel handles (M215g);
                              // 6: weapons' lead physics;
                              // 7: unit cap costs, the army's cap exemption, build cap waits;
@@ -110,6 +110,8 @@ constexpr u32 kVersion = 82; // 2: entities' wanted loops (M216b); 3: emitter ov
                              // 80: voluntary yielding for role formations
                              // 81: combat reactions and repeated player orders
                              // 82: the hostile target a unit shares with its formation
+                             // 83: automatic engineering station repair orders
+                             // 84: partial role routes and the order sponsoring a yield
 
 
 // Past any game's ids (entities_ is indexed by id: a late game's runs to a
@@ -344,6 +346,8 @@ void StateIO::save(StateWriter& w, const SimState& sim) {
         w.f32v(march.progress);
         w.u32v(march.retry_tick);
         w.b(march.column);
+        w.b(march.replan);
+        w.b(march.partial);
         w.size(march.route.size());
         for (const auto& point : march.route) w.vec3(point);
         w.size(march.member_progress.size());
@@ -570,13 +574,15 @@ void StateIO::load(StateReader& r, SimState& sim) {
     sim.role_drives_.clear();
     sim.role_threats_.clear();
     sim.role_marches_.clear();
-    const size_t marches = r.size(33);
+    const size_t marches = r.size(35);
     for (size_t i = 0; i < marches; ++i) {
         const FormationMarchKey key{r.u64v(), r.f32v(), r.f32v()};
         auto& march = sim.role_marches_[key];
         march.progress = r.f32v();
         march.retry_tick = r.u32v();
         march.column = r.b();
+        march.replan = r.b();
+        march.partial = r.b();
         const size_t points = r.size(12);
         if (points == 1) r.fail("a role formation route needs at least two points");
         march.route.reserve(points);

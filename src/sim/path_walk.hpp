@@ -51,4 +51,10 @@ bool footprint_clear_along_line(const blueprints::Footprint& fp, bool on_water,
 bool cell_step_clear(const blueprints::Footprint& fp, bool on_water, const map::Terrain& terrain,
                      const OccupancyGrid& grid, Cell from, Cell to);
 
+/// Sweep a footprint between actual world positions, keeping fractional
+/// offsets from the cells and testing both sides of corner crossings.
+bool world_step_clear(const blueprints::Footprint& fp, bool on_water,
+                      const map::Terrain& terrain, const OccupancyGrid& grid,
+                      f32 from_x, f32 from_z, f32 to_x, f32 to_z);
+
 } // namespace osc::sim::path

@@ -736,7 +736,8 @@ TEST_CASE("A friendly idle unit makes room with a move while the role formation 
 TEST_CASE("A role line passes a narrow gap at the slowest member's pace",
           "[role-formations][formation]") {
     const bool moho = GENERATE(false, true);
-    CAPTURE(moho);
+    const bool blocked_slot = GENERATE(false, true);
+    CAPTURE(moho, blocked_slot);
     World world(moho);
     auto& sim = world.sim;
     osc::sim::GameSetup setup;
@@ -755,6 +756,14 @@ TEST_CASE("A role line passes a narrow gap at the slowest member's pace",
     sim.route_command({fast->entity_id(), slow->entity_id()}, order, true);
     REQUIRE_FALSE(fast->command_queue().empty());
     REQUIRE_FALSE(slow->command_queue().empty());
+    if (blocked_slot) {
+        const auto at = slow->command_queue().front().target_pos;
+        const auto rect = osc::sim::footprint_rect(slow->footprint(), at.x, at.z);
+        osc::sim::GroundOccupant wreck;
+        wreck.caps = oc::kLand;
+        wreck.rects = {{rect.x1 - 1, rect.z1 - 1, rect.x1, rect.z1}};
+        sim.occupy_ground(9998, wreck);
+    }
     f32 lead = 0;
     bool fitted = true;
     for (int tick = 0; tick < 900 &&
@@ -774,8 +783,72 @@ TEST_CASE("A role line passes a narrow gap at the slowest member's pace",
     CHECK(lead < 12);
     CHECK(fast->command_queue().empty());
     CHECK(slow->command_queue().empty());
-    CHECK(fast->position().x > 92);
-    CHECK(slow->position().x > 92);
+    CHECK(std::max(a.x, b.x) > 92);
+    CHECK(std::min(a.x, b.x) > (blocked_slot ? 89 : 92));
+}
+
+TEST_CASE("A solo player's move walks around a fixed ally instead of pushing it",
+          "[role-formations][formation]") {
+    const bool moho = GENERATE(false, true);
+    CAPTURE(moho);
+    World world(moho);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    auto* mover = world.make("tank", 25.5f, 30.5f);
+    auto* fixed = world.make("tank", 42.5f, 30.5f);
+    fixed->set_immobile(true);
+    for (auto* unit : {mover, fixed}) {
+        unit->set_collision_shape({.type = osc::sim::CollisionShapeType::SPHERE, .sx = 0.8f});
+    }
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {75.5f, 10, 30.5f};
+    sim.set_human_input_active(true);
+    sim.route_player_command({mover->entity_id()}, order, true);
+    sim.set_human_input_active(false);
+    sim.tick();
+    REQUIRE_FALSE(mover->command_queue().empty());
+    bool touched = false;
+    bool pushed = false;
+    f32 detour = 0;
+    for (int tick = 0; tick < 600 && !mover->command_queue().empty(); ++tick) {
+        sim.tick();
+        const f32 dx = mover->position().x - fixed->position().x;
+        const f32 dz = mover->position().z - fixed->position().z;
+        touched |= dx * dx + dz * dz < 1.59f * 1.59f;
+        pushed |= mover->jostled() || fixed->jostled();
+        detour = std::max(detour, std::abs(dz));
+    }
+    CHECK_FALSE(touched);
+    CHECK_FALSE(pushed);
+    CHECK(detour >= 1.5f);
+    CHECK(fixed->position().x == 42.5f);
+    CHECK(fixed->position().z == 30.5f);
+    const auto position = mover->position();
+    const auto& nav = mover->navigator();
+    const auto* waypoint = nav.waypoint();
+    CAPTURE(position.x, position.z, nav.goal().x, nav.goal().z, waypoint != nullptr,
+            waypoint ? waypoint->x : 0, waypoint ? waypoint->z : 0, nav.sidestepping(),
+            nav.holding(), static_cast<int>(nav.status()));
+    CHECK(mover->command_queue().empty());
+    CHECK(mover->position().x > 74);
+}
+
+TEST_CASE("Formation sweeps keep the fractional path that enters a blocked cell",
+          "[role-formations][formation]") {
+    World world(false);
+    const auto* tank = world.make("tank", 10.1f, 20.98f);
+    osc::sim::GroundOccupant post;
+    post.caps = oc::kLand;
+    post.rects = {{10, 21, 11, 22}};
+    world.sim.occupy_ground(9998, post);
+    CHECK_FALSE(osc::sim::formation_segment_clear(world.sim, *tank, tank->position(),
+                                                  {20.1f, 10, 21.98f}));
 }
 
 namespace {

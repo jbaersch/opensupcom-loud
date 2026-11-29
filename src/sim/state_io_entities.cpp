@@ -415,6 +415,7 @@ void StateIO::save(StateWriter& w, const UnitCommand& c) {
     w.b(c.begun);
     w.b(c.from_guard);
     w.b(c.from_weapon_auto);
+    w.b(c.from_station_assist);
     w.b(c.guard_returning);
     w.b(c.leash_armed);
     w.u32v(c.leash_anchor_id);
@@ -474,6 +475,7 @@ void StateIO::load(StateReader& r, UnitCommand& c) {
     c.begun = r.b();
     c.from_guard = r.b();
     c.from_weapon_auto = r.b();
+    c.from_station_assist = r.b();
     c.guard_returning = r.b();
     c.leash_armed = r.b();
     c.leash_anchor_id = r.u32v();
@@ -1211,6 +1213,7 @@ void StateIO::save(StateWriter& w, const Unit& u) {
     w.f32v(u.ground_speed_);
     w.u32v(u.standoff_order_);
     w.u32v(u.formation_yield_for_);
+    w.u32v(u.formation_yield_order_);
     enum8(w, u.insistence_.type);
     w.vec3(u.insistence_.position);
     w.u32v(u.insistence_.target);
@@ -1637,6 +1640,7 @@ void StateIO::load(StateReader& r, Unit& u, SimState& sim) {
     u.ground_speed_ = r.f32v();
     u.standoff_order_ = r.u32v();
     u.formation_yield_for_ = r.u32v();
+    u.formation_yield_order_ = r.u32v();
     u.insistence_.type = enum8<CommandType>(r);
     u.insistence_.position = r.vec3();
     u.insistence_.target = r.u32v();

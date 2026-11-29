@@ -21,6 +21,7 @@ extern "C" {
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -105,8 +106,8 @@ public:
         }
         return true;
     }
-    void on_path(bool reached, std::vector<path::Cell> cells) override {
-        if (reached) route = std::move(cells);
+    void on_path(bool, std::vector<path::Cell> cells) override {
+        route = std::move(cells);
     }
 
     std::vector<path::Cell> route;
@@ -233,18 +234,29 @@ bool formation_segment_clear(SimState& sim, const Unit& unit, const Vector3& fro
     const path::Cell start{first.x0, first.z0};
     const path::Cell finish{last.x0, last.z0};
     const bool water = unit.layer() == "Water";
-    return path::cell_step_clear(fp, water, *terrain, sim.occupancy(), start, finish);
+    if (start == finish) {
+        return path::cell_step_clear(fp, water, *terrain, sim.occupancy(), start, finish);
+    }
+    return path::world_step_clear(fp, water, *terrain, sim.occupancy(),
+                                  from.x, from.z, to.x, to.z);
 }
 
-std::vector<Vector3> plan_formation_route(SimState& sim, const std::vector<Unit*>& members,
-                                         const Vector3& origin, const Vector3& destination) {
+namespace {
+
+struct FormationRoutePlan {
+    std::vector<Vector3> points;
+    bool partial = false;
+};
+
+FormationRoutePlan plan_formation_route(SimState& sim, const std::vector<Unit*>& members,
+                                        const Vector3& origin, const Vector3& destination) {
     const auto* terrain = sim.terrain();
     auto* tables = sim.path_tables();
     if (members.empty() || !terrain) return {};
     if (std::all_of(members.begin(), members.end(), [&](const Unit* unit) {
             return formation_segment_clear(sim, *unit, origin, destination);
         })) {
-        return {origin, destination};
+        return {{origin, destination}};
     }
     if (!tables || tables->size() == 0) return {};
 
@@ -262,17 +274,24 @@ std::vector<Vector3> plan_formation_route(SimState& sim, const std::vector<Unit*
     path::PathSearch search;
     search.begin(traveler);
     i32 budget = pathcap + 2;
-    search.finish(search.run(*tables, budget) == path::PathSearch::Step::GoalReached);
-    std::vector<Vector3> out;
-    out.reserve(traveler.route.size());
-    for (const auto cell : traveler.route) {
+    const auto result = search.run(*tables, budget);
+    search.finish(result == path::PathSearch::Step::GoalReached);
+    FormationRoutePlan plan;
+    plan.partial = result == path::PathSearch::Step::BudgetExhausted ||
+                   result == path::PathSearch::Step::PathCapExceeded;
+    plan.points.reserve(traveler.route.size());
+    for (size_t i = 0; i < traveler.route.size(); ++i) {
+        const auto cell = traveler.route[i];
+        if (i > 0 && i + 1 < traveler.route.size()) {
+            const auto prev = traveler.route[i - 1], next = traveler.route[i + 1];
+            if (cell.x - prev.x == next.x - cell.x && cell.z - prev.z == next.z - cell.z)
+                continue;
+        }
         const f32 x = cell.x + 0.5f, z = cell.z + 0.5f;
-        out.push_back({x, terrain->get_surface_height(x, z), z});
+        plan.points.push_back({x, terrain->get_surface_height(x, z), z});
     }
-    return out;
+    return plan;
 }
-
-namespace {
 
 constexpr f32 kMarchArrivalTolerance = 0.6f;
 
@@ -281,9 +300,13 @@ bool role_move(const UnitCommand& order) {
            (order.type == CommandType::Move || order.type == CommandType::AggressiveMove);
 }
 
+bool same_contact_layer(const Unit& a, const Unit& b) {
+    return (a.layer() == "Sub") == (b.layer() == "Sub");
+}
+
 FormationMarchKey march_id(const Unit& member, const UnitCommand& order) {
     const u64 army = static_cast<u32>(member.army());
-    const u64 water = member.layer() == "Water" || member.layer() == "Sub" ? 1 : 0;
+    const u64 water = member.is_naval() ? 1 : 0;
     const u64 key = army << 33 | water << 32 | order.command_id;
     return {key, order.formation_center.x, order.formation_center.z};
 }
@@ -334,12 +357,12 @@ public:
 
     // Look only around the seat's expected segment, since at a switchback
     // another leg can be closer than the leg the unit is actually on.
-    f32 progress(const Vector3& position, f32 expected, f32 allowance) const {
+    std::optional<f32> progress(const Vector3& position, f32 expected, f32 allowance) const {
         const size_t at = segment_at(expected);
         const size_t first = at > 0 ? at - 1 : at;
         const size_t last = std::min(at + 1, points_.size() - 2);
         f32 best_error = allowance;
-        f32 best = expected;
+        std::optional<f32> best;
         for (size_t i = first; i <= last; ++i) {
             const f32 length = distances_[i + 1] - distances_[i];
             if (length <= 0) continue;
@@ -399,6 +422,13 @@ void column_seats(std::vector<MarchSeat>& seats, f32 spacing) {
 }
 
 } // namespace
+
+void SimState::replan_formation_route(const Unit& member) {
+    const auto& orders = member.command_queue();
+    if (orders.empty() || !role_move(orders.front())) return;
+    const auto march = role_marches_.find(march_id(member, orders.front()));
+    if (march != role_marches_.end()) march->second.replan = true;
+}
 
 void SimState::update_formation_threats() {
     role_threats_.clear();
@@ -486,12 +516,25 @@ void SimState::update_formation_marches() {
         origin.x /= static_cast<f32>(members.size());
         origin.z /= static_cast<f32>(members.size());
         if (terrain_) origin.y = terrain_->get_surface_height(origin.x, origin.z);
+        if (march.replan) {
+            march.route.clear();
+            march.member_progress.clear();
+            march.progress = 0;
+            march.column = false;
+            march.replan = false;
+        }
         if (march.route.empty()) {
             if (searched || tick_count_ < march.retry_tick) continue;
             searched = true;
-            march.route = plan_formation_route(*this, members, origin, destination);
+            auto plan = plan_formation_route(*this, members, origin, destination);
+            march.route = std::move(plan.points);
+            march.partial = plan.partial;
             march.retry_tick = tick_count_ + static_cast<u32>(1 / SECONDS_PER_TICK);
-            if (march.route.empty()) continue;
+            if (march.route.empty()) {
+                for (const Unit* member : members)
+                    role_drives_.at(member->entity_id()).unreachable = true;
+                continue;
+            }
             if (march.route.size() == 1) march.route.push_back(march.route.back());
         }
 
@@ -538,15 +581,24 @@ void SimState::update_formation_marches() {
         if (march.column) column_seats(seats, spacing);
 
         f32 slowest = route.length();
+        std::set<u32> assembling;
         for (const auto& seat : seats) {
             auto [tracked, fresh] = march.member_progress.try_emplace(seat.unit->entity_id(), 0);
             if (fresh) tracked->second = march.progress + seat.along;
             const auto at = seat.unit->position();
-            f32 progress = route.progress(at, tracked->second, spacing + std::abs(seat.across));
+            const auto observed = seat.unit->taking_cover() ? std::nullopt
+                : route.progress(at, tracked->second, spacing + std::abs(seat.across));
+            if (!observed) {
+                assembling.insert(seat.unit->entity_id());
+                slowest = std::min(slowest, march.progress - spacing);
+                continue;
+            }
+            f32 progress = *observed;
             const f32 corner = route.corner_after(std::min(progress, tracked->second));
             if (corner < route.length() &&
                 flat_distance(at, route.slot(corner, seat.across)) <= kMarchArrivalTolerance) {
-                const auto outgoing = route.slot(std::min(corner + spacing, route.corner_after(corner)),
+                const auto outgoing = route.slot(std::min(corner + kMarchArrivalTolerance,
+                                                          route.corner_after(corner)),
                                                  seat.across);
                 if (formation_segment_clear(*this, *seat.unit, at, outgoing)) {
                     progress = std::max(progress, corner);
@@ -555,36 +607,82 @@ void SimState::update_formation_marches() {
             tracked->second = progress;
             slowest = std::min(slowest, progress - seat.along);
         }
-        const bool standoff = std::any_of(members.begin(), members.end(), [](const Unit* member) {
-            return member->deliberately_holding_route();
+        const bool holding = std::any_of(members.begin(), members.end(), [](const Unit* member) {
+            return member->deliberately_holding_route() || member->taking_cover();
         });
-        const f32 limit = standoff ? march.progress
+        const f32 limit = holding ? march.progress
                                   : std::clamp(slowest + spacing, march.progress, route.length());
         march.progress = std::min(limit, march.progress + pace * static_cast<f32>(SECONDS_PER_TICK));
         const f32 lead = std::min(limit, march.progress + spacing);
         const bool finishing = march.progress >= route.length();
+        const Vector3 end = route.slot(route.length(), 0);
+        const auto final_target = [&](const Unit& unit) {
+            auto at = unit.command_queue().front().target_pos;
+            at.x += end.x - destination.x;
+            at.z += end.z - destination.z;
+            return at;
+        };
+        std::vector<Vector3> final_slots;
+        const auto add_slot = [&](const MarchSeat& seat, Vector3 at) {
+            if (!formation_segment_clear(*this, *seat.unit, at, at)) return false;
+            for (size_t i = 0; i < final_slots.size(); ++i) {
+                const auto* other = seats[i].unit;
+                if (same_contact_layer(*seat.unit, *other) &&
+                    flat_distance(at, final_slots[i]) <
+                        seat.unit->separation_radius() + other->separation_radius()) return false;
+            }
+            final_slots.push_back(at);
+            return true;
+        };
+        if (finishing) {
+            if (!march.partial) {
+                for (const auto& seat : seats) {
+                    if (!add_slot(seat, final_target(*seat.unit))) break;
+                }
+            }
+            if (final_slots.size() != seats.size()) {
+                final_slots.clear();
+                column_seats(seats, spacing);
+                for (size_t i = 0; i < seats.size(); ++i) {
+                    const f32 position = route.length() - static_cast<f32>(i) * spacing;
+                    if (position < 0 || !add_slot(seats[i], route.slot(position, 0))) break;
+                }
+            }
+            if (final_slots.size() != seats.size()) {
+                // A cramped end may have no valid layout. Their existing
+                // positions are the only placements all of them have reached.
+                for (const auto* unit : members)
+                    role_drives_.at(unit->entity_id()).unreachable = true;
+                continue;
+            }
+        }
         bool all_arrived = finishing;
-        for (const auto& seat : seats) {
+        for (size_t i = 0; i < seats.size(); ++i) {
+            const auto& seat = seats[i];
             const f32 progress = march.member_progress.at(seat.unit->entity_id());
-            const auto& order = seat.unit->command_queue().front();
-            const f32 target_progress = std::min(lead + seat.along, route.corner_after(progress));
-            const bool final_slot = finishing &&
-                formation_segment_clear(*this, *seat.unit, order.target_pos, order.target_pos);
-            const auto target = final_slot ? order.target_pos
-                                          : route.slot(target_progress, seat.across);
+            const f32 corner = route.corner_after(progress);
+            const f32 target_progress = std::min(lead + seat.along, corner);
+            const auto target = finishing ? final_slots[i] : route.slot(target_progress, seat.across);
             auto& drive = role_drives_.at(seat.unit->entity_id());
             drive.target = target;
             if (terrain_) drive.target.y = terrain_->get_surface_height(target.x, target.z);
             drive.pace = pace;
             // A member already ahead can brake in its current slot.
             const f32 error = flat_distance(seat.unit->position(), target);
-            drive.waiting = error <= kMarchArrivalTolerance ||
+            drive.turning = !finishing && corner < route.length() && target_progress == corner;
+            const f32 tolerance = drive.turning ? 0.05f : kMarchArrivalTolerance;
+            drive.waiting = error <= tolerance ||
                             (progress > target_progress && lead < route.length());
-            drive.assembling = march.progress <= spacing || finishing;
-            all_arrived &= final_slot && error <= kMarchArrivalTolerance;
+            drive.assembling = march.progress <= spacing || finishing ||
+                               assembling.contains(seat.unit->entity_id());
+            all_arrived &= error <= kMarchArrivalTolerance;
         }
         if (all_arrived) {
-            for (const Unit* member : members) role_drives_.at(member->entity_id()).arrived = true;
+            if (march.partial && route.length() > spacing) {
+                march.replan = true;
+            } else {
+                for (const Unit* member : members) role_drives_.at(member->entity_id()).arrived = true;
+            }
         }
     }
 }
@@ -608,8 +706,7 @@ bool contact_during_step(const Unit& other, const Vector3& from, const Vector3& 
     return x * x + z * z < reach * reach;
 }
 
-f32 time_to_step(const Unit& unit, const Vector3& from, const Vector3& to) {
-    const f32 speed = unit.effective_speed();
+f32 time_to_step(const Unit& unit, const Vector3& from, const Vector3& to, f32 speed) {
     if (speed <= 0) return std::numeric_limits<f32>::infinity();
     const f32 length = flat_distance(from, to);
     const f32 heading = dmath::atan2(to.x - from.x, to.z - from.z);
@@ -620,11 +717,16 @@ f32 time_to_step(const Unit& unit, const Vector3& from, const Vector3& to) {
 
 } // namespace
 
+bool SimState::avoids_unit_contact(const Unit& unit) const {
+    return role_formations_enabled_ &&
+           (formation_drive(unit.entity_id()) || unit.formation_yield_for() != 0 ||
+            (unit.is_mobile() && !unit.is_air_unit() && army_has_player(unit.army())));
+}
+
 bool SimState::avoid_formation_contact(Unit& unit, const Vector3& from, const Vector3& to) {
-    if (role_drives_.empty() || !unit.is_mobile() || unit.is_air_unit() ||
+    if (!role_formations_enabled_ || !unit.is_mobile() || unit.is_air_unit() ||
         unit.parent_entity_id() != 0 || flat_distance(from, to) == 0) return false;
-    const bool moving_in_formation = formation_drive(unit.entity_id()) != nullptr;
-    const bool avoiding_others = moving_in_formation || unit.formation_yield_for() != 0;
+    const bool avoiding_others = avoids_unit_contact(unit);
     const auto find_contact = [&](const Unit& mover, const Vector3& start,
                                   const Vector3& finish, bool include_all) -> Unit* {
         const f32 radius = mover.separation_radius();
@@ -635,10 +737,11 @@ bool SimState::avoid_formation_contact(Unit& unit, const Vector3& from, const Ve
                  std::max(start.x, finish.x) + margin, std::max(start.z, finish.z) + margin)) {
             auto& other = static_cast<Unit&>(*entity);
             if (&other == &mover || other.destroyed() || other.is_dying() ||
-                !other.is_mobile() || other.is_being_built() || other.parent_entity_id() != 0 ||
-                other.layer() != mover.layer() || other.separation_radius() <= 0) continue;
-            if (!include_all && !formation_drive(other.entity_id()) && !other.formation_yield_for())
-                continue;
+                other.max_speed() <= 0 || other.is_air_unit() || other.is_being_built() ||
+                other.transport_id() != 0 || other.parent_entity_id() != 0 ||
+                !same_contact_layer(other, mover) ||
+                other.separation_radius() <= 0) continue;
+            if (!include_all && !avoids_unit_contact(other)) continue;
             if (contact_during_step(other, start, finish, radius + other.separation_radius()))
                 return &other;
         }
@@ -646,40 +749,63 @@ bool SimState::avoid_formation_contact(Unit& unit, const Vector3& from, const Ve
     };
     Unit* blocker = find_contact(unit, from, to, avoiding_others);
     if (!blocker) return false;
-    if (!moving_in_formation || !unit.navigator().is_moving() ||
+    if (!avoiding_others || unit.formation_yield_for() || !unit.navigator().is_moving() ||
         unit.navigator().sidestepping() || unit.navigator().holding()) return true;
 
     const f32 travel = flat_distance(from, to);
     const f32 fx = (to.x - from.x) / travel, fz = (to.z - from.z) / travel;
     const Vector3 at = blocker->pending_position();
     const f32 distance = unit.separation_radius() + blocker->separation_radius() + 0.5f;
-    const Vector3 rejoin{at.x + fx * distance, at.y, at.z + fz * distance};
-    const bool can_yield = unit.army() == blocker->army() && !blocker->immobile() &&
+    const auto* waypoint = unit.navigator().waypoint();
+    const Vector3 goal = waypoint ? *waypoint : unit.navigator().goal();
+    const auto* drive = formation_drive(unit.entity_id());
+    const f32 speed = drive && drive->pace > 0 ? std::min(drive->pace, unit.effective_speed())
+                                               : unit.effective_speed();
+    if (speed <= 0) return true;
+    const bool can_yield = !unit.command_queue().empty() &&
+                           unit.army() == blocker->army() && !blocker->immobile() &&
                            blocker->effective_speed() > 0 && blocker->command_queue().empty() &&
                            !blocker->navigator().busy() && !blocker->has_unit_state("Attacking") &&
                            std::none_of(blocker->weapons().begin(), blocker->weapons().end(),
                                         [](const auto& weapon) { return weapon->has_target(); });
     f32 bypass_time = std::numeric_limits<f32>::infinity();
     f32 yield_time = bypass_time;
-    Vector3 bypass{}, yielding{};
+    std::array<Vector3, 2> bypass;
+    size_t bypass_points = 0;
+    Vector3 yielding{};
+    const auto clear = [&](const Vector3& start, const Vector3& finish) {
+        return formation_segment_clear(*this, unit, start, finish) &&
+               !find_contact(unit, start, finish, true);
+    };
     for (const f32 side : {-1.0f, 1.0f}) {
         const Vector3 pocket{at.x - fz * distance * side, at.y, at.z + fx * distance * side};
         const Vector3 detour{from.x - fz * distance * side, from.y, from.z + fx * distance * side};
-        const Vector3 goal = unit.navigator().goal();
-        if (formation_segment_clear(*this, unit, from, detour) &&
-            formation_segment_clear(*this, unit, detour, goal) &&
-            !find_contact(unit, from, detour, true) && !find_contact(unit, detour, goal, true)) {
-            const f32 cost = time_to_step(unit, from, detour) +
-                             flat_distance(detour, goal) / unit.effective_speed();
-            if (cost < bypass_time) {
-                bypass_time = cost;
-                bypass = detour;
+        if (clear(from, detour)) {
+            const f32 entry = time_to_step(unit, from, detour, speed);
+            if (clear(detour, goal)) {
+                const f32 cost = entry + flat_distance(detour, goal) / speed;
+                if (cost < bypass_time) {
+                    bypass_time = cost;
+                    bypass_points = 1;
+                    bypass[0] = detour;
+                }
+            } else {
+                const Vector3 past{pocket.x + fx * distance, pocket.y, pocket.z + fz * distance};
+                if (clear(detour, past) && clear(past, goal)) {
+                    const f32 cost = entry + (flat_distance(detour, past) +
+                                              flat_distance(past, goal)) / speed;
+                    if (cost < bypass_time) {
+                        bypass_time = cost;
+                        bypass_points = 2;
+                        bypass = {detour, past};
+                    }
+                }
             }
         }
         if (can_yield && formation_segment_clear(*this, *blocker, at, pocket) &&
             !find_contact(*blocker, at, pocket, true)) {
-            const f32 cost = time_to_step(*blocker, at, pocket) +
-                             flat_distance(from, rejoin) / unit.effective_speed();
+            const f32 cost = time_to_step(*blocker, at, pocket, blocker->effective_speed()) +
+                             flat_distance(from, goal) / speed;
             if (cost < yield_time) {
                 yield_time = cost;
                 yielding = pocket;
@@ -687,9 +813,10 @@ bool SimState::avoid_formation_contact(Unit& unit, const Vector3& from, const Ve
         }
     }
     if (yield_time < bypass_time) {
-        blocker->yield_to_formation(unit.entity_id(), yielding);
-    } else if (std::isfinite(bypass_time)) {
-        unit.navigator().sidestep(bypass);
+        blocker->yield_to_formation(unit.entity_id(), unit.command_queue().front().command_id,
+                                    yielding);
+    } else if (bypass_points) {
+        unit.navigator().sidestep(std::span(bypass).first(bypass_points));
     }
     return true;
 }
@@ -749,6 +876,8 @@ std::vector<FormationSlot> plan_formation(lua_State* L, const EntityRegistry& re
         const Entity* e = registry.find(id);
         if (e && !e->destroyed() && e->is_unit() && (roles || e->lua_table_ref() >= 0)) {
             const auto& unit = static_cast<const Unit&>(*e);
+            if (roles && (!unit.is_mobile() || unit.is_air_unit() || unit.parent_entity_id() != 0))
+                continue;
             members.push_back(roles ? formation_member(unit, unit.position())
                                     : FormationMember{id, unit.army(), unit.position(),
                                         std::max(unit.footprint_size_x(), unit.footprint_size_z()),

@@ -268,6 +268,8 @@ struct UnitCommand {
     bool from_guard = false;
     /// An attack issued by the unit's own weapon acquisition.
     bool from_weapon_auto = false;
+    /// An idle engineering station's automatic Repair order. Runtime state.
+    bool from_station_assist = false;
     /// A guard back from a fight, going home before it looks about again
     /// (Moho's guard task in its Starting state). Runtime state.
     bool guard_returning = false;

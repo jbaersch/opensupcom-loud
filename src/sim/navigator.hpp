@@ -119,6 +119,7 @@ public:
     /// Step aside to overtake: drive to `point` first, then on (Moho's PT_2
     /// path).
     void sidestep(const Vector3& point);
+    void sidestep(std::span<const Vector3> points);
     bool sidestepping() const { return sidestep_ && waypoint_index_ <= sidestep_index_; }
     /// Stop for unit `for_id` crossing or coming head-on (Moho's mode 4
     /// path): brake at twice its brake, then wait `ticks` once still.

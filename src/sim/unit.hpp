@@ -303,8 +303,10 @@ public:
                 standoff_order_ == command_queue_.front().command_id) ||
                (reaction_.mode == CombatResponse::Mode::FightBack && !is_air_unit());
     }
-    void yield_to_formation(u32 requester, const Vector3& target);
+    bool taking_cover() const { return reaction_.mode == CombatResponse::Mode::TakeCover; }
+    void yield_to_formation(u32 requester, u32 order, const Vector3& target);
     u32 formation_yield_for() const { return formation_yield_for_; }
+    u32 formation_yield_order() const { return formation_yield_order_; }
     bool is_moving() const { return navigator_.is_moving(); }
 
     // Economy
@@ -1559,6 +1561,7 @@ private:
     bool tick_orders(f64 dt, SimContext& ctx, f32 econ_eff);
     bool tick_combat_reaction(SimContext& ctx);
     std::optional<OrderStep> order_formation_march(const UnitCommand& order, SimContext& ctx);
+    void queue_station_assist(SimContext& ctx);
     /// An order's first run (on a patrol, each leg's): what Moho's task
     /// does as it is made. A Move, Patrol, Guard or Attack drops the weapons'
     /// targets of an immobile NeedUnpack unit, so its weapon packs up and
@@ -2063,6 +2066,7 @@ private:
     AirCourse course_;
     f32 nav_speed_ = 0;
     u32 formation_yield_for_ = 0;
+    u32 formation_yield_order_ = 0;
     struct Insistence {
         CommandType type = CommandType::Stop;
         Vector3 position;

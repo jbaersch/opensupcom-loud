@@ -67,6 +67,12 @@ Unit* walker(SimState& sim, osc::f32 x, osc::f32 z) {
     return raw;
 }
 
+void set_land_footprint(Unit& unit) {
+    unit.set_motion_type("RULEUMT_Land");
+    unit.set_footprints({.main = {.size_x = 1, .size_z = 1,
+        .caps = osc::blueprints::occupancy::kLand, .max_slope = 0.75f}});
+}
+
 osc::sim::UnitCommand patrol(osc::f32 x, osc::f32 z, osc::u32 id) {
     osc::sim::UnitCommand c;
     c.type = CommandType::Patrol;
@@ -849,7 +855,7 @@ TEST_CASE("A role group covers its retreating member without abandoning the shar
     Unit* wing = walker(sim, 35, 17);
     Unit* solo = walker(sim, 35, 23);
     for (auto* member : {pressured, wing, solo}) {
-        member->set_motion_type("RULEUMT_Land");
+        set_land_footprint(*member);
         member->set_max_health(1000);
         member->set_health(1000);
         auto gun = std::make_unique<osc::sim::Weapon>();
@@ -964,6 +970,31 @@ TEST_CASE("An Attack on bare ground attack-moves a mobile unit on ReturnFire, an
     }
 }
 
+TEST_CASE("An ordinary right-click gives a group one coordinated move", "[formation]") {
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    flat(sim);
+    two_armies(sim);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    auto* light = walker(sim, 10, 10);
+    auto* heavy = walker(sim, 10, 17);
+    heavy->set_max_speed(2);
+    for (auto* member : {light, heavy}) set_land_footprint(*member);
+
+    osc::renderer::InputHandler input;
+    input.set_player_army(0);
+    input.set_selected({light->entity_id(), heavy->entity_id()});
+    REQUIRE(input.right_click_at(sim, 85, 14, false).size() == 1);
+    sim.tick();
+    REQUIRE_FALSE(light->command_queue().empty());
+    REQUIRE_FALSE(heavy->command_queue().empty());
+    CHECK(light->command_queue().front().formation == osc::sim::kRoleLine);
+    CHECK(light->command_queue().front().speed_cap == 2);
+    CHECK(light->command_queue().front().command_id == heavy->command_queue().front().command_id);
+}
+
 TEST_CASE("A Role Line attack-move fires in range without detaching for a chase",
           "[role-formations][formation]") {
     LuaGuard g;
@@ -981,7 +1012,7 @@ TEST_CASE("A Role Line attack-move fires in range without detaching for a chase"
     heavy->set_max_speed(2);
     for (Unit* member : {light, heavy}) {
         member->add_command_cap("RULEUCC_Attack");
-        member->set_motion_type("RULEUMT_Land");
+        set_land_footprint(*member);
     }
     auto gun = std::make_unique<osc::sim::Weapon>();
     gun->damage = 1;

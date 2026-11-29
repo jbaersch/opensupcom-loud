@@ -46,9 +46,6 @@ inline constexpr std::string_view kRoleColumn = "Role Column";
 bool is_role_formation(std::string_view name);
 FormationMember formation_member(const Unit& unit, const Vector3& position);
 
-/// One route through cells that every surface member's footprint can use.
-std::vector<Vector3> plan_formation_route(SimState& sim, const std::vector<Unit*>& members,
-                                         const Vector3& origin, const Vector3& destination);
 bool formation_segment_clear(SimState& sim, const Unit& unit, const Vector3& from,
                              const Vector3& to);
 
@@ -58,6 +55,8 @@ struct FormationMarch {
     f32 progress = 0;
     u32 retry_tick = 0;
     bool column = false;
+    bool replan = false;
+    bool partial = false;
 };
 using FormationMarchKey = std::tuple<u64, f32, f32>; // command and anchor
 
@@ -68,6 +67,8 @@ struct FormationDrive {
     bool waiting = true;
     bool arrived = false;
     bool assembling = false;
+    bool turning = false;
+    bool unreachable = false;
 };
 
 /// /lua/formations.lua's AirFormations, else its SurfaceFormations (FORMATION_GetScriptName)

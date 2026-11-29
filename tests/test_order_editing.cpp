@@ -758,6 +758,7 @@ TEST_CASE("A quick Role Line keeps the slowest surface pace and puts support beh
     Unit& support = w.walker(12, 7);
     heavy.set_max_speed(2);
     support.add_category("ENGINEER");
+    for (auto* member : {&light, &heavy, &support}) member->set_motion_type("RULEUMT_Land");
 
     UnitCommand order;
     order.type = CommandType::Move;

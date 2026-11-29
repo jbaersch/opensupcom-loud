@@ -1424,7 +1424,17 @@ void SimState::route_player_command(const std::vector<u32>& unit_ids, const Unit
                                  static_cast<const Unit*>(e)->has_category("RALLYPOINT");
         (rally_point ? rally : others).push_back(id);
     }
-    if (!others.empty()) route_command(others, command, clear_existing);
+    if (!others.empty()) {
+        UnitCommand player_order = command;
+        if (human_input_active_ && role_formations_enabled_ && others.size() > 1 &&
+            player_order.formation.empty() &&
+            (player_order.type == CommandType::Move ||
+             player_order.type == CommandType::AggressiveMove)) {
+            player_order.formation = kRoleLine;
+            player_order.form_move = true;
+        }
+        route_command(others, player_order, clear_existing);
+    }
     if (!rally.empty()) {
         UnitCommand factory = command;
         factory.factory = true;
@@ -1508,6 +1518,21 @@ SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitComma
                 cmd.speed_cap = command.form_move || roles ? pace : 0;
                 cmd.formed = command.form_move || roles;
                 out.emplace_back(slot.unit_id, std::move(cmd));
+            }
+            if (roles) {
+                // A selected aircraft or unformed unit keeps the stock
+                // order it would have accepted outside the surface layout.
+                for (const u32 id : unit_ids) {
+                    const auto slot = std::lower_bound(slots.begin(), slots.end(), id,
+                        [](const FormationSlot& position, u32 candidate) {
+                            return position.unit_id < candidate;
+                        });
+                    if (slot == slots.end() || slot->unit_id != id) {
+                        UnitCommand solo = command;
+                        solo.formation.clear();
+                        out.emplace_back(id, std::move(solo));
+                    }
+                }
             }
             return out;
         }
@@ -2579,8 +2604,7 @@ void SimState::separate_ground_units() {
                     if (j <= i) continue; // each pair once
                     const Body& b = bodies[j];
                     if (a.sub != b.sub || (a.fixed && b.fixed)) continue;
-                    if (formation_drive(a.unit->entity_id()) || formation_drive(b.unit->entity_id()) ||
-                        a.unit->formation_yield_for() || b.unit->formation_yield_for()) continue;
+                    if (avoids_unit_contact(*a.unit) || avoids_unit_contact(*b.unit)) continue;
                     const f32 ox = a.x - b.x, oz = a.z - b.z;
                     const f32 reach_ab = a.r + b.r;
                     const f32 d2 = ox * ox + oz * oz;

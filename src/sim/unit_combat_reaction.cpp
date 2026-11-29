@@ -230,6 +230,11 @@ void Unit::observe_combat_hit(const Entity& attacker, f32 loss, const SimState& 
 bool Unit::tick_combat_reaction(SimContext& ctx) {
     if (command_queue_.empty()) insistence_ = {};
     if (reaction_.mode == CombatResponse::Mode::None) return false;
+    if (formation_yield_for_ != 0) {
+        formation_yield_for_ = 0;
+        formation_yield_order_ = 0;
+        release_navigator();
+    }
     const auto finish = [&] {
         if (reaction_.mode == CombatResponse::Mode::TakeCover) release_navigator();
         reaction_ = {};

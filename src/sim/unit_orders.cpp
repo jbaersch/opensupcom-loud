@@ -63,6 +63,24 @@ f32 blueprint_economy_number(lua_State* L, const std::string& bp_id, const char*
 /// on the 10th), the brain hearing OnUnitCapLimitReached at each try at the cap.
 constexpr i32 kTaskRetryTicks = 10;
 
+bool station_assist_enabled(const Unit& station) {
+    static const CategoryName kStationAssistPod{"STATIONASSISTPOD"};
+    static const CategoryName kRepair{"REPAIR"};
+    // LOUD labels the usual production bit as the area's on/off switch.
+    constexpr i32 kProductionBit = 4;
+    return station.auto_mode() && !station.get_script_bit(kProductionBit) && !station.is_paused() &&
+           !station.is_mobile() && station.parent_entity_id() == 0 && station.build_rate() > 0 &&
+           station.has_category(kStationAssistPod) && station.has_category(kRepair);
+}
+
+bool station_can_assist(const Unit& station, const Unit& target, const SimState& sim) {
+    const auto* army = target.army() >= 0 ? sim.army_at(static_cast<size_t>(target.army())) : nullptr;
+    return &station != &target && army && !army->is_civilian() && !target.destroyed() &&
+           !target.is_dying() &&
+           !target.has_unit_state("BeingReclaimed") &&
+           (target.army() == station.army() || sim.is_ally(station.army(), target.army()));
+}
+
 bool build_blocked_by_lobby_rules(const Unit& builder, const UnitCommand& cmd,
                                   const SimContext& ctx) {
     if (!ctx.sim) return false;
@@ -454,13 +472,19 @@ bool Unit::tick_orders(f64 dt, SimContext& ctx, f32 econ_eff) {
     if (ctx.sim && ctx.sim->combat_reactions_enabled() && tick_combat_reaction(ctx)) return true;
     if (formation_yield_for_ != 0) {
         const bool free = command_queue_.empty() && !immobile_ && parent_entity_id() == 0;
-        if (free && ctx.sim && ctx.sim->formation_drive(formation_yield_for_) &&
+        const auto* entity = ctx.registry.find(formation_yield_for_);
+        const auto* requester = entity && entity->is_unit() && !entity->destroyed()
+                              ? static_cast<const Unit*>(entity) : nullptr;
+        if (free && ctx.sim && requester && !requester->command_queue().empty() &&
+            requester->command_queue().front().command_id == formation_yield_order_ &&
+            ctx.sim->avoids_unit_contact(*requester) &&
             navigator_.busy() && std::none_of(weapons_.begin(), weapons_.end(),
                                              [](const auto& weapon) { return weapon->has_target(); })) {
             nav_update();
             return true;
         }
         formation_yield_for_ = 0;
+        formation_yield_order_ = 0;
         release_navigator();
     }
     const bool awaited = std::exchange(arm_awaited_, false);
@@ -481,6 +505,8 @@ bool Unit::tick_orders(f64 dt, SimContext& ctx, f32 econ_eff) {
             circles_its_work() || flies_winged_on_guard(*this);
         if (!running) end_attack_run(*this);
     }
+    if (command_queue_.empty()) queue_station_assist(ctx);
+    if (destroyed() || !in_registry()) return false;
     while (!command_queue_.empty()) {
         note_queue_head();
         // Orders run script callbacks, which may destroy this unit (it stays
@@ -590,7 +616,7 @@ OrderStep Unit::order_stop(lua_State* L) {
 std::optional<OrderStep> Unit::order_formation_march(const UnitCommand& order, SimContext& ctx) {
     const auto* drive = ctx.sim ? ctx.sim->formation_drive(entity_id()) : nullptr;
     if (!drive || drive->command != order.command_id) return std::nullopt;
-    if (drive->arrived) {
+    if (drive->arrived || drive->unreachable) {
         release_navigator();
         command_queue_.pop_front();
         return OrderStep::Next;
@@ -616,6 +642,7 @@ std::optional<OrderStep> Unit::order_formation_march(const UnitCommand& order, S
         } else if (clear) {
             navigator_.set_goal(drive->target);
         } else {
+            ctx.sim->replan_formation_route(*this);
             return OrderStep::Hold;
         }
     }
@@ -1518,6 +1545,11 @@ OrderStep Unit::order_repair(UnitCommand& cmd, f64 dt, SimContext& ctx, f32 econ
     if (!rtarget || rtarget->destroyed() || !rtarget->is_unit()) {
         return done();
     }
+    if (cmd.from_station_assist &&
+        (command_queue_.size() > 1 || !station_assist_enabled(*this) || !ctx.sim ||
+         !station_can_assist(*this, static_cast<const Unit&>(*rtarget), *ctx.sim))) {
+        return done();
+    }
     // Repair tasks also assist an enhancement or a silo work item. Keep
     // its kind and identity in the existing serialized command blueprint
     // lane: a replacement work item must retire the old inherited work.
@@ -1930,14 +1962,25 @@ namespace {
 // a box about the guard point, ranked by the worker's 3-D distance to a
 // candidate's focus unit or the candidate's own work. There is no global
 // preference for construction over a nearer damaged unit.
-Unit* point_guard_work(Unit& worker, const UnitCommand& guard, SimContext& ctx) {
+Unit* nearby_assist_work(Unit& worker, const Vector3& center, SimContext& ctx,
+                         bool station_assist = false) {
     if (!ctx.sim || worker.build_rate() <= 0) return nullptr;
-    const bool rebuilder = worker.has_category("REBUILDER");
+    const bool rebuilder = !station_assist && worker.has_category("REBUILDER");
     if (!rebuilder && !worker.has_category("REPAIR")) return nullptr;
     const f32 radius = worker.guard_scan_radius();
     const auto candidates =
-        ctx.registry.units_in_rect(guard.target_pos.x - radius, guard.target_pos.z - radius,
-                                   guard.target_pos.x + radius, guard.target_pos.z + radius);
+        ctx.registry.units_in_rect(center.x - radius, center.z - radius,
+                                   center.x + radius, center.z + radius);
+    const auto needs_work = [&](Unit& unit) {
+        return unit.is_being_built() || unit.health() < unit.max_health() ||
+               unit.shield_needs_repair(ctx.registry, ctx.L) ||
+               (!unit.is_paused() && (unit.is_enhancing() || unit.silo_building()));
+    };
+    const auto can_start_station_work = [&](Unit& unit) {
+        return station_can_assist(worker, unit, *ctx.sim) &&
+               work_gap(worker, unit.position(), skirt_extent(unit)) <= worker.max_build_distance() &&
+               needs_work(unit);
+    };
     u32 best_id = 0;
     f32 best_distance = std::numeric_limits<f32>::infinity();
     for (Entity* entity : candidates) {
@@ -1947,6 +1990,11 @@ Unit* point_guard_work(Unit& worker, const UnitCommand& guard, SimContext& ctx) 
             candidate.velocity().z != 0)
             continue;
         const Vector3 at = candidate.position();
+        if (station_assist) {
+            const f32 dx = at.x - center.x, dy = at.y - center.y, dz = at.z - center.z;
+            if (dx * dx + dy * dy + dz * dz > radius * radius ||
+                candidate.has_unit_state("BeingReclaimed")) continue;
+        }
         if (ctx.terrain) {
             f32 x0 = 0, z0 = 0;
             f32 x1 = static_cast<f32>(ctx.terrain->map_width());
@@ -1978,30 +2026,31 @@ Unit* point_guard_work(Unit& worker, const UnitCommand& guard, SimContext& ctx) 
                    !ctx.sim->is_ally(worker.army(), candidate.army())) {
             continue;
         }
-        u32 focus = candidate.focus_entity_id();
-        if (focus == 0) focus = candidate.build_target_id();
-        if (focus == 0) focus = candidate.repair_target_id();
-        if (focus == 0) focus = candidate.capture_target_id();
-        if (focus == 0) focus = candidate.reclaim_target_id();
-        Entity* focus_entity = ctx.registry.find(focus);
-        // The native area branch takes any unit focus here. Its separate
-        // tracked-unit branch filters reclaiming/healthy focus; applying
-        // that filter here would change the original area's selection.
-        Unit* work = focus_entity && !focus_entity->destroyed() && focus_entity->is_unit()
-                         ? static_cast<Unit*>(focus_entity)
-                         : nullptr;
-        if (!work) {
-            const bool needs_work =
-                candidate.is_being_built() || candidate.health() < candidate.max_health() ||
-                candidate.shield_needs_repair(ctx.registry, ctx.L) ||
-                (!candidate.is_paused() && (candidate.is_enhancing() || candidate.silo_building()));
-            if (worker.destroyed() || !worker.in_registry()) return nullptr;
-            if (!needs_work || candidate.destroyed() ||
-                ctx.registry.find(candidate.entity_id()) != &candidate)
-                continue;
+        // A station checks the candidate itself before its focus. Explicit
+        // point guards use the native guard task's focus-first selection.
+        Unit* work = nullptr;
+        if (station_assist && can_start_station_work(candidate)) {
             work = &candidate;
         }
-        if (work->is_dying()) continue;
+        if (worker.destroyed() || !worker.in_registry()) return nullptr;
+        if (!work && !candidate.destroyed()) {
+            u32 focus = candidate.focus_entity_id();
+            if (focus == 0) focus = candidate.build_target_id();
+            if (focus == 0) focus = candidate.repair_target_id();
+            if (focus == 0) focus = candidate.capture_target_id();
+            if (focus == 0) focus = candidate.reclaim_target_id();
+            Entity* focus_entity = ctx.registry.find(focus);
+            if (focus_entity && !focus_entity->destroyed() && focus_entity->is_unit()) {
+                auto& focused = static_cast<Unit&>(*focus_entity);
+                if (!station_assist || can_start_station_work(focused)) {
+                    work = &focused;
+                }
+            }
+        }
+        if (!station_assist && !work && needs_work(candidate)) work = &candidate;
+        if (worker.destroyed() || !worker.in_registry()) return nullptr;
+        if (!work || work->destroyed() || work->is_dying() ||
+            ctx.registry.find(work->entity_id()) != work) continue;
         const f32 dx = work->position().x - worker.position().x;
         const f32 dy = work->position().y - worker.position().y;
         const f32 dz = work->position().z - worker.position().z;
@@ -2020,6 +2069,25 @@ Unit* point_guard_work(Unit& worker, const UnitCommand& guard, SimContext& ctx) 
 
 } // namespace
 
+void Unit::queue_station_assist(SimContext& ctx) {
+    if (!ctx.sim || !station_assist_enabled(*this)) return;
+    constexpr u32 kScanTicks = 6;
+    if (ctx.sim->tick_count() % kScanTicks != entity_id() % kScanTicks) return;
+
+    Unit* work = nearby_assist_work(*this, position(), ctx, true);
+    if (!work || !in_registry() || destroyed() || !command_queue_.empty() ||
+        !station_assist_enabled(*this)) {
+        return;
+    }
+    UnitCommand repair;
+    repair.type = CommandType::Repair;
+    repair.target_id = work->entity_id();
+    repair.target_pos = work->position();
+    repair.command_id = ctx.sim->next_command_id();
+    repair.from_station_assist = true;
+    command_queue_.push_back(std::move(repair));
+}
+
 OrderStep Unit::order_guard_point(UnitCommand& cmd, SimContext& ctx) {
     // A place to guard (IssueGuard at a position): Moho's guard task with
     // no guarded unit, its reference the point.
@@ -2032,7 +2100,7 @@ OrderStep Unit::order_guard_point(UnitCommand& cmd, SimContext& ctx) {
     }
     if (scan) {
         const u32 order_id = cmd.command_id;
-        Unit* work = point_guard_work(*this, cmd, ctx);
+        Unit* work = nearby_assist_work(*this, cmd.target_pos, ctx);
         if (destroyed() || !in_registry()) return OrderStep::Gone;
         if (command_queue_.empty() || &command_queue_.front() != &cmd ||
             command_queue_.front().command_id != order_id)

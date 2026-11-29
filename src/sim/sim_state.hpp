@@ -428,6 +428,8 @@ public:
         const auto it = role_drives_.find(unit);
         return it == role_drives_.end() ? nullptr : &it->second;
     }
+    bool avoids_unit_contact(const Unit& unit) const;
+    void replan_formation_route(const Unit& member);
     bool avoid_formation_contact(Unit& unit, const Vector3& from, const Vector3& to);
     u32 formation_threat_for(const Unit& unit, const Weapon& weapon) const;
     f32 standoff_defense_reach() const { return standoff_defense_reach_; }
