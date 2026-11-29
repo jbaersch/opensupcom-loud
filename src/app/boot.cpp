@@ -115,6 +115,7 @@ std::optional<int> App::boot_engine() {
         .standoff = parse_flag(argc, argv, "--standoff"),
         .reactions = parse_flag(argc, argv, "--combat-reactions"),
         .formations = parse_flag(argc, argv, "--role-formations"),
+        .loud_ai_staging = parse_flag(argc, argv, "--loud-ai-staging"),
     };
     sound.set_sim_clocked(opt.headless);
     return std::nullopt;

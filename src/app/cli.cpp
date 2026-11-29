@@ -82,6 +82,7 @@ void print_usage() {
               << "  --standoff        Keep automatic approaches outside identified defenses\n"
               << "  --combat-reactions Enable Fight Back, Take Cover and repeated firm orders\n"
               << "  --role-formations Enable coordinated formations for new games\n"
+              << "  --loud-ai-staging Enable the installed LOUD land rendezvous in solo matches\n"
               << "  --map <vfs-path>   VFS path to *_scenario.lua (a campaign operation's\n"
               << "                     launches as the campaign does)\n"
               << "  --difficulty <1-3> A campaign operation's difficulty (default 2)\n"
