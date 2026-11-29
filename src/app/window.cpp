@@ -152,7 +152,14 @@ std::optional<int> App::Window::set_up() {
          },
          [this](const std::string& bp) { return ui_blueprint_footprint(ui_lua_state.raw(), bp); },
          [this](const std::string& bp) { return ui_blueprint_pick(ui_lua_state.raw(), bp); },
-         [this](bool air) { return osc::sim::formation_scripts(ui_lua_state.raw(), air); },
+         [this](bool air) {
+             auto scripts = osc::sim::formation_scripts(ui_lua_state.raw(), air);
+             if (!air && sim_state && sim_state->role_formations_enabled()) {
+                 scripts.insert(scripts.begin(), {std::string(osc::sim::kRoleLine),
+                     std::string(osc::sim::kRoleBox), std::string(osc::sim::kRoleColumn)});
+             }
+             return scripts;
+         },
          [this](const std::vector<osc::sim::FormationMember>& units, const std::string& script,
                 const osc::sim::Vector3& at, osc::f32 facing) {
              return osc::lua::plan_ui_formation(ui_lua_state.raw(), units,

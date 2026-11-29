@@ -747,6 +747,42 @@ TEST_CASE("A Move given a formation sends each unit to its slot at its own pace"
     CHECK_FALSE(ca.formed);
 }
 
+TEST_CASE("A quick Role Line keeps the slowest surface pace and puts support behind fighters",
+          "[role-formations][formation]") {
+    World w;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    w.sim->set_game_setup(std::move(setup));
+    Unit& light = w.walker(10, 10);
+    Unit& heavy = w.walker(14, 10);
+    Unit& support = w.walker(12, 7);
+    heavy.set_max_speed(2);
+    support.add_category("ENGINEER");
+
+    UnitCommand order;
+    order.type = CommandType::Move;
+    order.formation = osc::sim::kRoleLine;
+    order.target_pos = {60, 0, 60};
+    order.has_facing = true;
+    order.form_move = false;
+    w.sim->route_command({support.entity_id(), heavy.entity_id(), light.entity_id()}, order, true);
+
+    for (const Unit* member : {&light, &heavy, &support}) {
+        REQUIRE_FALSE(member->command_queue().empty());
+        const auto& assigned = member->command_queue().front();
+        CHECK(assigned.formed);
+        CHECK(assigned.speed_cap == 2.0f);
+        CHECK(assigned.formation == osc::sim::kRoleLine);
+        CHECK(assigned.command_id == light.command_queue().front().command_id);
+    }
+    const auto& light_slot = light.command_queue().front().target_pos;
+    const auto& heavy_slot = heavy.command_queue().front().target_pos;
+    const auto& support_slot = support.command_queue().front().target_pos;
+    CHECK(light_slot.z == heavy_slot.z);
+    CHECK(light_slot.x != heavy_slot.x);
+    CHECK(support_slot.z < heavy_slot.z);
+}
+
 TEST_CASE("A left press in a drag formation takes the next script, from then on",
           "[order_edit][input][formation]") {
     World w;

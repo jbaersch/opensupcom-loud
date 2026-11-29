@@ -553,6 +553,7 @@ SimState::ChecksumParts SimState::checksum_parts() const {
     Fnv armies;
     armies.mix(tick_count_);
     if (standoff_enabled_) armies.mix(0x5354414eu); // "STAN"
+    if (role_formations_enabled_) armies.mix(0x524f4c45u); // "ROLE"
     for (const auto& a : armies_) mix_army(armies, *a);
     // The jammers' fakes each army holds, only where any: their places
     // about their jammers and which it knows fake (a known fake adds no

@@ -5,6 +5,7 @@
 #include "map/terrain.hpp"
 #include "sim/entity_registry.hpp"
 #include "sim/unit.hpp"
+#include "sim/weapon.hpp"
 
 extern "C" {
 #include <lauxlib.h>
@@ -17,6 +18,7 @@ extern "C" {
 #include <cmath>
 #include <limits>
 #include <map>
+#include <tuple>
 #include <utility>
 
 namespace osc::sim {
@@ -27,6 +29,64 @@ struct Slot {
     f32 x = 0, z = 0; ///< in the world
     int category = 0; ///< index of its category in the result table
 };
+
+struct LayoutAxes {
+    f32 fx, fz, scale;
+
+    Vector3 point(const map::Terrain* terrain, const Vector3& center, f32 across, f32 along) const {
+        const f32 x = center.x + (-fz * across + fx * along) * scale;
+        const f32 z = center.z + (fx * across + fz * along) * scale;
+        return {x, terrain ? terrain->get_surface_height(x, z) : center.y, z};
+    }
+};
+
+LayoutAxes layout_axes(const std::vector<FormationMember>& units, const Vector3& target,
+                       std::optional<f32> facing) {
+    f32 cx = 0, cz = 0, widest = 1;
+    for (const auto& unit : units) {
+        cx += unit.position.x;
+        cz += unit.position.z;
+        widest = std::max(widest, unit.size);
+    }
+    const f32 count = static_cast<f32>(units.size());
+    const f32 dx = target.x - cx / count, dz = target.z - cz / count;
+    const f32 heading = facing.value_or(dx * dx + dz * dz > 1e-4f ? dmath::atan2(dx, dz) : 0);
+    return {dmath::sin(heading), dmath::cos(heading), widest + 2};
+}
+
+std::vector<FormationSlot> plan_role_slots(const std::vector<FormationMember>& units,
+                                          const map::Terrain* terrain, std::string_view name,
+                                          const Vector3& target, std::optional<f32> facing) {
+    const LayoutAxes axes = layout_axes(units, target, facing);
+    auto ordered = units;
+    std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
+        return std::tie(a.role, a.weapon_range, a.id) < std::tie(b.role, b.weapon_range, b.id);
+    });
+    const size_t width = name == kRoleColumn ? 1
+                         : name == kRoleBox ? static_cast<size_t>(std::ceil(std::sqrt(units.size())))
+                                           : units.size();
+    std::vector<std::pair<size_t, size_t>> rows;
+    for (size_t first = 0; first < ordered.size();) {
+        size_t end = first + 1;
+        while (end < ordered.size() && end - first < width && ordered[end].role == ordered[first].role)
+            ++end;
+        rows.emplace_back(first, end);
+        first = end;
+    }
+    std::vector<FormationSlot> out;
+    out.reserve(units.size());
+    for (size_t row = 0; row < rows.size(); ++row) {
+        const auto [first, end] = rows[row];
+        const f32 along = 0.5f * static_cast<f32>(rows.size() - 1) - static_cast<f32>(row);
+        const f32 middle = 0.5f * static_cast<f32>(end - first - 1);
+        for (size_t i = first; i < end; ++i) {
+            const f32 across = static_cast<f32>(i - first) - middle;
+            out.push_back({ordered[i].id, axes.point(terrain, target, across, along)});
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.unit_id < b.unit_id; });
+    return out;
+}
 
 /// Push /lua/formations.lua's module, or nothing (false).
 bool push_formations_module(lua_State* L) {
@@ -66,6 +126,31 @@ bool push_formation_function(lua_State* L, const std::string& name) {
 
 } // namespace
 
+bool is_role_formation(std::string_view name) {
+    return name == kRoleLine || name == kRoleBox || name == kRoleColumn;
+}
+
+FormationMember formation_member(const Unit& unit, const Vector3& position) {
+    FormationMember member{unit.entity_id(), unit.army(), position,
+                           std::max(unit.footprint_size_x(), unit.footprint_size_z()),
+                           unit.blueprint_id()};
+    using Role = FormationMember::Role;
+    if (unit.has_category("ENGINEER") || unit.has_category("SHIELD") ||
+        unit.has_category("COUNTERINTELLIGENCE")) {
+        member.role = Role::Support;
+    } else if (unit.has_category("ARTILLERY") || unit.has_category("INDIRECTFIRE") ||
+               unit.has_category("SNIPER")) {
+        member.role = Role::Ranged;
+    } else if (unit.has_category("ANTIAIR") || unit.has_category("SCOUT")) {
+        member.role = Role::Screen;
+    }
+    for (const auto& weapon : unit.weapons()) {
+        if (weapon->enabled && weapon->is_standoff_weapon())
+            member.weapon_range = std::max(member.weapon_range, weapon->max_range);
+    }
+    return member;
+}
+
 std::vector<std::string> formation_scripts(lua_State* L, bool air) {
     std::vector<std::string> out;
     const int top = lua_gettop(L);
@@ -95,12 +180,15 @@ std::vector<FormationSlot> plan_formation(lua_State* L, const EntityRegistry& re
     std::sort(unit_ids.begin(), unit_ids.end());
     unit_ids.erase(std::unique(unit_ids.begin(), unit_ids.end()), unit_ids.end());
     std::vector<FormationMember> members;
+    const bool roles = is_role_formation(formation);
     for (const u32 id : unit_ids) {
         const Entity* e = registry.find(id);
-        if (e && !e->destroyed() && e->is_unit() && e->lua_table_ref() >= 0) {
-            members.push_back({id, e->army(), e->position(),
-                               std::max(e->footprint_size_x(), e->footprint_size_z()),
-                               e->blueprint_id()});
+        if (e && !e->destroyed() && e->is_unit() && (roles || e->lua_table_ref() >= 0)) {
+            const auto& unit = static_cast<const Unit&>(*e);
+            members.push_back(roles ? formation_member(unit, unit.position())
+                                    : FormationMember{id, unit.army(), unit.position(),
+                                        std::max(unit.footprint_size_x(), unit.footprint_size_z()),
+                                        unit.blueprint_id()});
         }
     }
     return plan_formation(
@@ -116,9 +204,11 @@ std::vector<FormationSlot> plan_formation(lua_State* L, const std::vector<Format
                                           const map::Terrain* terrain, const std::string& formation,
                                           const Vector3& target, std::optional<f32> facing) {
     std::vector<FormationSlot> out;
-    if (!L || units.size() < 2) {
+    if (units.size() < 2) {
         return out;
     }
+    if (is_role_formation(formation)) return plan_role_slots(units, terrain, formation, target, facing);
+    if (!L) return out;
 
     const int top = lua_gettop(L);
     if (!push_formation_function(L, formation)) return out;
@@ -139,24 +229,7 @@ std::vector<FormationSlot> plan_formation(lua_State* L, const std::vector<Format
     const int slots_table = lua_gettop(L);
 
     // Facing: as ordered, else from the group's centre toward the target.
-    f32 cx = 0, cz = 0;
-    f32 widest = 1.0f;
-    for (const FormationMember& u : units) {
-        cx += u.position.x;
-        cz += u.position.z;
-        widest = std::max(widest, u.size);
-    }
-    cx /= static_cast<f32>(units.size());
-    cz /= static_cast<f32>(units.size());
-    f32 heading = 0;
-    if (facing) {
-        heading = *facing;
-    } else if (const f32 dx = target.x - cx, dz = target.z - cz; dx * dx + dz * dz > 1e-4f) {
-        heading = osc::dmath::atan2(dx, dz);
-    }
-    const f32 fx = osc::dmath::sin(heading), fz = osc::dmath::cos(heading); // forward
-    const f32 rx = -fz, rz = fx;                                            // across (x)
-    const f32 scale = widest + 2.0f;
+    const LayoutAxes axes = layout_axes(units, target, facing);
 
     std::vector<Slot> slots;
     const int n = luaL_getn(L, slots_table);
@@ -168,8 +241,8 @@ std::vector<FormationSlot> plan_formation(lua_State* L, const std::vector<Format
             lua_rawgeti(L, -2, 2);
             const auto sy = static_cast<f32>(lua_tonumber(L, -1));
             lua_pop(L, 2);
-            slots.push_back({target.x + (rx * sx + fx * sy) * scale,
-                             target.z + (rz * sx + fz * sy) * scale, i});
+            const Vector3 at = axes.point(nullptr, target, sx, sy);
+            slots.push_back({at.x, at.z, i});
         }
         lua_pop(L, 1);
     }

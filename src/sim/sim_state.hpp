@@ -420,6 +420,7 @@ public:
     /// Whether cheats are on, unlogged (the user session's copy of it).
     bool cheats_option() const { return cheats_enabled_; }
     bool standoff_enabled() const { return standoff_enabled_; }
+    bool role_formations_enabled() const { return role_formations_enabled_; }
     f32 standoff_defense_reach() const { return standoff_defense_reach_; }
     bool army_has_player(i32 army) const {
         const auto sources = army_sources_.find(army);
@@ -1122,6 +1123,7 @@ private:
     u32 current_command_source_ = kEngineSource; // see current_command_source
     bool cheats_enabled_ = false;
     bool standoff_enabled_ = false;
+    bool role_formations_enabled_ = false;
     f32 standoff_defense_reach_ = 0; // derived from the world before entities step
     i32 paused_by_ = -1;               // see request_pause
     u32 pause_serial_ = 0;

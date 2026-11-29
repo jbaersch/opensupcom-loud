@@ -1157,7 +1157,7 @@ std::vector<IssuedCommand> InputHandler::issue_right_orders(
             cmd.formation = formation->script;
             cmd.has_facing = true;
             cmd.facing = formation->facing;
-            cmd.form_move = formation->settled();
+            cmd.form_move = formation->settled() || sim::is_role_formation(cmd.formation);
         }
         // Player-issued: routed so it applies in a beat (and a networked
         // match broadcasts it); a move goes to factories as their rally point.
@@ -1287,15 +1287,18 @@ const std::vector<FormationGhost>& InputHandler::formation_ghosts(const sim::Sim
     formation_ghosts_for_ = key;
     formation_ghosts_.clear();
     std::vector<sim::FormationMember> members;
+    const bool roles = sim::is_role_formation(formation_->script);
     for (const u32 id : formation_->units) {
         const sim::Entity* e = sim.entity_registry().find(id);
         if (!e || e->destroyed() || !e->is_unit() || e->parent_entity_id() != 0 ||
             static_cast<const sim::Unit*>(e)->is_being_built()) {
             continue;
         }
-        members.push_back({id, e->army(), view_.position(*e),
-                           std::max(e->footprint_size_x(), e->footprint_size_z()),
-                           e->blueprint_id()});
+        const auto& unit = static_cast<const sim::Unit&>(*e);
+        members.push_back(roles ? sim::formation_member(unit, view_.position(unit))
+                                : sim::FormationMember{id, e->army(), view_.position(*e),
+                                    std::max(e->footprint_size_x(), e->footprint_size_z()),
+                                    e->blueprint_id()});
     }
     for (const sim::FormationSlot& slot : mode_hooks_.formation_slots(
              members, formation_->script, formation_->at, formation_->facing)) {

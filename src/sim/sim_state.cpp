@@ -1455,7 +1455,8 @@ void SimState::apply_factory_command(const std::vector<u32>& unit_ids, const Uni
 std::vector<std::pair<u32, UnitCommand>>
 SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitCommand& command) const {
     std::vector<std::pair<u32, UnitCommand>> out;
-    if (!command.formation.empty() &&
+    const bool roles = is_role_formation(command.formation);
+    if (!command.formation.empty() && (!roles || role_formations_enabled_) &&
         (command.type == CommandType::Move || command.type == CommandType::AggressiveMove)) {
         const auto slots = plan_formation(
             L_, entity_registry_, terrain_.get(), unit_ids, command.formation, command.target_pos,
@@ -1471,9 +1472,9 @@ SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitComma
             for (const auto& slot : slots) {
                 UnitCommand cmd = command;
                 cmd.target_pos = slot.position;
-                cmd.formation.clear();
-                cmd.speed_cap = command.form_move ? pace : 0;
-                cmd.formed = command.form_move;
+                if (!roles) cmd.formation.clear();
+                cmd.speed_cap = command.form_move || roles ? pace : 0;
+                cmd.formed = command.form_move || roles;
                 out.emplace_back(slot.unit_id, std::move(cmd));
             }
             return out;
@@ -1482,7 +1483,8 @@ SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitComma
     // A FormAttack's formation is centred on its target, a unit or a point
     // (Moho's attack task sets the formation's coords there); each unit keeps
     // its slot as an offset from it, so the slots follow a target that moves.
-    if (command.form_attack && !command.formation.empty() && command.type == CommandType::Attack) {
+    if (command.form_attack && !command.formation.empty() && (!roles || role_formations_enabled_) &&
+        command.type == CommandType::Attack) {
         const auto slots = plan_formation(
             L_, entity_registry_, terrain_.get(), unit_ids, command.formation, command.target_pos,
             command.has_facing ? std::optional<f32>(command.facing) : std::nullopt);
@@ -1522,12 +1524,14 @@ void SimState::set_game_setup(GameSetup setup) {
     // The latest explicit option wins; missing options revoke old permission.
     set_cheats_enabled(false);
     standoff_enabled_ = false;
+    role_formations_enabled_ = false;
     for (const auto& [key, value] : setup.options.values) {
         const bool enabled = (value.type == GameOptionValue::Type::Boolean && value.bool_value) ||
                              (value.type == GameOptionValue::Type::String &&
                               value.string_value == "true");
         if (key == "CheatsEnabled") set_cheats_enabled(enabled);
         if (key == "OpenSupComStandoff") standoff_enabled_ = enabled;
+        if (key == "OpenSupComRoleFormations") role_formations_enabled_ = enabled;
     }
     recorded_replay_.setup = std::move(setup);
     recorded_replay_.has_setup = true;

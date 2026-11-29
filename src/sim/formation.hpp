@@ -5,6 +5,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct lua_State;
@@ -16,6 +17,7 @@ class Terrain;
 namespace osc::sim {
 
 class EntityRegistry;
+class Unit;
 
 /// Where one unit of a formation order goes.
 struct FormationSlot {
@@ -24,13 +26,22 @@ struct FormationSlot {
 };
 
 struct FormationMember {
+    enum class Role { Front, Ranged, Screen, Support };
     u32 id = 0;
     i32 army = -1;
     Vector3 position;
     f32 size = 1.0f; ///< its footprint's larger side
     std::string blueprint_id;
+    Role role = Role::Front;
+    f32 weapon_range = 0;
 };
 using PushFormationMember = std::function<void(lua_State*, const FormationMember&)>;
+
+inline constexpr std::string_view kRoleLine = "Role Line";
+inline constexpr std::string_view kRoleBox = "Role Box";
+inline constexpr std::string_view kRoleColumn = "Role Column";
+bool is_role_formation(std::string_view name);
+FormationMember formation_member(const Unit& unit, const Vector3& position);
 
 /// /lua/formations.lua's AirFormations, else its SurfaceFormations (FORMATION_GetScriptName)
 std::vector<std::string> formation_scripts(lua_State* L, bool air);

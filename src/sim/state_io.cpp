@@ -26,7 +26,7 @@ namespace osc::sim {
 namespace {
 
 constexpr char kMagic[8] = {'O', 'S', 'C', 'S', 'I', 'M', '0', '1'};
-constexpr u32 kVersion = 76; // 2: entities' wanted loops (M216b); 3: emitter overrides (M214d);
+constexpr u32 kVersion = 77; // 2: entities' wanted loops (M216b); 3: emitter overrides (M214d);
                              // 4: jammers' fake blips (M215e); 5: intel handles (M215g);
                              // 6: weapons' lead physics;
                              // 7: unit cap costs, the army's cap exemption, build cap waits;
@@ -104,6 +104,7 @@ constexpr u32 kVersion = 76; // 2: entities' wanted loops (M216b); 3: emitter ov
                              // 74: projectiles an engine weapon fired
                              // 75: LOUD fork setup and collision-query contracts on the beat layout
                              // 76: Standoff option, held order and automatic attack provenance
+                             // 77: the role formations option
 
 
 // Past any game's ids (entities_ is indexed by id: a late game's runs to a
@@ -327,6 +328,7 @@ void StateIO::save(StateWriter& w, const SimState& sim) {
     // current_command_source_: none between ticks
     w.b(sim.cheats_enabled_);
     w.b(sim.standoff_enabled_);
+    w.b(sim.role_formations_enabled_);
     w.i32v(sim.paused_by_);
     w.u32v(sim.pause_serial_);
     w.b(sim.single_step_);
@@ -540,6 +542,7 @@ void StateIO::load(StateReader& r, SimState& sim) {
     }
     sim.cheats_enabled_ = r.b();
     sim.standoff_enabled_ = r.b();
+    sim.role_formations_enabled_ = r.b();
     sim.paused_by_ = r.i32v();
     sim.pause_serial_ = r.u32v();
     sim.single_step_ = r.b();
