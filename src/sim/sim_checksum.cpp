@@ -486,7 +486,7 @@ void mix_orders(Fnv& orders, const Unit& u) {
 
 /// A unit's movement: its navigator, velocity, heading and height, and
 /// Moho pathing's state when it is on.
-void mix_navigation(Fnv& navigation, const Unit& u, bool moho_pathing) {
+void mix_navigation(Fnv& navigation, const Unit& u, bool moho_pathing, bool combat_reactions) {
     navigation.mix(u.entity_id());
     if (u.standoff_order() != 0) {
         navigation.mix(0x5354414eu); // "STAN"
@@ -498,6 +498,7 @@ void mix_navigation(Fnv& navigation, const Unit& u, bool moho_pathing) {
     }
     navigation.mix(static_cast<u64>(u.navigator().status()));
     mix_vec(navigation, u.navigator().goal());
+    if (combat_reactions) u.fingerprint_combat_tactics(navigation);
     mix_vec(navigation, u.velocity());
     navigation.mix_f32(u.heading());
     navigation.mix_f32(u.elevation_target());
@@ -563,6 +564,7 @@ SimState::ChecksumParts SimState::checksum_parts() const {
     armies.mix(tick_count_);
     if (standoff_enabled_) armies.mix(0x5354414eu); // "STAN"
     if (role_formations_enabled_) armies.mix(0x524f4c45u); // "ROLE"
+    if (combat_reactions_enabled_) armies.mix(0x434f4d42u); // "COMB"
     if (!role_marches_.empty()) {
         armies.mix(role_marches_.size());
         for (const auto& [key, march] : role_marches_) {
@@ -616,7 +618,7 @@ SimState::ChecksumParts SimState::checksum_parts() const {
         mix_unit_script_state(units, u, scratch);
         mix_unit_work(units, u);
         mix_orders(orders, u);
-        mix_navigation(navigation, u, moho_pathing_);
+        mix_navigation(navigation, u, moho_pathing_, combat_reactions_enabled_);
         weapons.mix(e.entity_id());
         for (const auto& w : u.weapons()) mix_weapon(weapons, *w);
     });

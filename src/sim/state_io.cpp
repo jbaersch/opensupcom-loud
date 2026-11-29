@@ -26,7 +26,7 @@ namespace osc::sim {
 namespace {
 
 constexpr char kMagic[8] = {'O', 'S', 'C', 'S', 'I', 'M', '0', '1'};
-constexpr u32 kVersion = 80; // 2: entities' wanted loops (M216b); 3: emitter overrides (M214d);
+constexpr u32 kVersion = 81; // 2: entities' wanted loops (M216b); 3: emitter overrides (M214d);
                              // 4: jammers' fake blips (M215e); 5: intel handles (M215g);
                              // 6: weapons' lead physics;
                              // 7: unit cap costs, the army's cap exemption, build cap waits;
@@ -108,6 +108,7 @@ constexpr u32 kVersion = 80; // 2: entities' wanted loops (M216b); 3: emitter ov
                              // 78: active role marches and their shared destinations
                              // 79: role march subgroups and actual member progress
                              // 80: voluntary yielding for role formations
+                             // 81: combat reactions and repeated player orders
 
 
 // Past any game's ids (entities_ is indexed by id: a late game's runs to a
@@ -332,6 +333,7 @@ void StateIO::save(StateWriter& w, const SimState& sim) {
     w.b(sim.cheats_enabled_);
     w.b(sim.standoff_enabled_);
     w.b(sim.role_formations_enabled_);
+    w.b(sim.combat_reactions_enabled_);
     w.size(sim.role_marches_.size());
     for (const auto& [key, march] : sim.role_marches_) {
         const auto [id, x, z] = key;
@@ -563,6 +565,7 @@ void StateIO::load(StateReader& r, SimState& sim) {
     sim.cheats_enabled_ = r.b();
     sim.standoff_enabled_ = r.b();
     sim.role_formations_enabled_ = r.b();
+    sim.combat_reactions_enabled_ = r.b();
     sim.role_drives_.clear();
     sim.role_marches_.clear();
     const size_t marches = r.size(33);

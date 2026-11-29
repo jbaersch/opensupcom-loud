@@ -333,11 +333,20 @@ static int entity_GetHealth(lua_State* L) {
 }
 
 // faf-re Entity::AdjustHealth; Lua's SetHealth goes through it too.
-static void adjust_health(sim::Entity& e, f32 delta) {
+static void adjust_health(lua_State* L, sim::Entity& e, f32 delta) {
     if (delta == 0.0f) {
         return;
     }
-    e.set_health(std::min(e.health() + delta, e.max_health()));
+    const f32 previous = e.health();
+    e.set_health(std::min(previous + delta, e.max_health()));
+    if (e.is_unit() && e.health() < previous) {
+        auto* world = get_sim(L);
+        if (world && world->combat_reactions_enabled()) {
+            if (const auto* by = check_entity(L, 2)) {
+                static_cast<sim::Unit&>(e).observe_combat_hit(*by, previous - e.health(), *world);
+            }
+        }
+    }
 }
 
 static int entity_SetHealth(lua_State* L) {
@@ -345,7 +354,7 @@ static int entity_SetHealth(lua_State* L) {
     if (!e) return 0;
     // SetHealth(self, instigator, health)
     f32 h = static_cast<f32>(lua_tonumber(L, 3));
-    adjust_health(*e, h - e->health());
+    adjust_health(L, *e, h - e->health());
     return 0;
 }
 
@@ -368,7 +377,7 @@ static int entity_AdjustHealth(lua_State* L) {
     if (!e) return 0;
     // AdjustHealth(self, instigator, delta)
     f32 delta = static_cast<f32>(lua_tonumber(L, 3));
-    adjust_health(*e, delta);
+    adjust_health(L, *e, delta);
     return 0;
 }
 

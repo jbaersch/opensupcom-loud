@@ -544,8 +544,14 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
     // the Moving, TransportLoading and WaitingForTransport states).
     const auto& queue = owner.command_queue();
     const CommandType head = queue.empty() ? CommandType::Stop : queue.front().type;
+    const u32 retaliation = sim && sim->combat_reactions_enabled() ? owner.retaliation_target() : 0;
+    const auto* attacker = retaliation != 0 ? registry.find(retaliation) : nullptr;
+    const bool answers_attacker = attacker && attacks_on_order() &&
+        (sim->recon_of(*attacker, static_cast<u32>(owner.army())) &
+         (SimState::kReconLOS | SimState::kReconOmni)) &&
+        in_firing_range(owner, *attacker) && can_target(owner, *attacker, sim);
     if (owner.need_unpack() && (head == CommandType::Move || head == CommandType::TransportLoad ||
-                                head == CommandType::WaitForFerry))
+                                head == CommandType::WaitForFerry) && !answers_attacker)
         return;
     // Moho's CAcquireTargetTask checks these before the attacker's desired target.
     if (const Weapon* primary = primary_weapon(owner);
@@ -569,6 +575,10 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
                 return;
             }
         }
+    }
+    if (answers_attacker) {
+        set_target_entity(retaliation);
+        return;
     }
     const bool flier = owner.layer() == "Air";
     // A ground attack order, once its unit is in reach (Moho's attack task

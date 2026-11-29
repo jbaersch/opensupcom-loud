@@ -307,6 +307,7 @@ bool Unit::holds_standoff(f64 dt, const SimContext& ctx) const {
         !is_mobile() || command_queue_.empty() || nav_speed_ <= 0) {
         return false;
     }
+    if (reaction_.mode == CombatResponse::Mode::TakeCover) return false;
     const UnitCommand& order = command_queue_.front();
     const bool auto_attack = order.type == CommandType::Attack &&
                              (order.from_guard || order.from_patrol || order.from_weapon_auto);
@@ -450,6 +451,7 @@ bool Unit::approach_update(SimContext& ctx) {
 }
 
 bool Unit::tick_orders(f64 dt, SimContext& ctx, f32 econ_eff) {
+    if (ctx.sim && ctx.sim->combat_reactions_enabled() && tick_combat_reaction(ctx)) return true;
     if (formation_yield_for_ != 0) {
         const bool free = command_queue_.empty() && !immobile_ && parent_entity_id() == 0;
         if (free && ctx.sim && ctx.sim->formation_drive(formation_yield_for_) &&

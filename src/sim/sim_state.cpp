@@ -1557,6 +1557,7 @@ void SimState::set_game_setup(GameSetup setup) {
     set_cheats_enabled(false);
     standoff_enabled_ = false;
     role_formations_enabled_ = false;
+    combat_reactions_enabled_ = false;
     for (const auto& [key, value] : setup.options.values) {
         const bool enabled = (value.type == GameOptionValue::Type::Boolean && value.bool_value) ||
                              (value.type == GameOptionValue::Type::String &&
@@ -1564,6 +1565,7 @@ void SimState::set_game_setup(GameSetup setup) {
         if (key == "CheatsEnabled") set_cheats_enabled(enabled);
         if (key == "OpenSupComStandoff") standoff_enabled_ = enabled;
         if (key == "OpenSupComRoleFormations") role_formations_enabled_ = enabled;
+        if (key == "OpenSupComCombatReactions") combat_reactions_enabled_ = enabled;
     }
     recorded_replay_.setup = std::move(setup);
     recorded_replay_.has_setup = true;
@@ -1840,6 +1842,10 @@ void SimState::dispatch_due_commands() {
             if (!e || e->destroyed() || !e->is_unit()) continue;
             auto* unit = static_cast<Unit*>(e);
             if (sc.command.type == CommandType::Stop && sc.clear_existing) {
+                if (combat_reactions_enabled_ && sc.source != kEngineSource &&
+                    army_has_command_source(unit->army(), sc.source)) {
+                    unit->observe_player_order(base, tick_count_, true);
+                }
                 stop_unit(*unit);
                 continue;
             }
@@ -1865,6 +1871,10 @@ void SimState::dispatch_due_commands() {
                 if (unit->destroyed()) {
                     continue;
                 }
+            }
+            if (combat_reactions_enabled_ && sc.source != kEngineSource &&
+                army_has_command_source(unit->army(), sc.source)) {
+                unit->observe_player_order(base, tick_count_, sc.clear_existing);
             }
             unit->push_command(cmd, false);
         }
@@ -3718,6 +3728,7 @@ bool SimState::give_unit(Unit& unit, i32 army) {
         }
         lua_settop(L_, top);
     }
+    unit.clear_combat_tactics();
     unit.set_army(army);
     return true;
 }

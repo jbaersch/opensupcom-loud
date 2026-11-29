@@ -299,8 +299,9 @@ public:
     const Navigator& navigator() const { return navigator_; }
     u32 standoff_order() const { return standoff_order_; }
     bool deliberately_holding_route() const {
-        return standoff_order_ != 0 && !command_queue_.empty() &&
-               standoff_order_ == command_queue_.front().command_id;
+        return (standoff_order_ != 0 && !command_queue_.empty() &&
+                standoff_order_ == command_queue_.front().command_id) ||
+               (reaction_.mode == CombatResponse::Mode::FightBack && !is_air_unit());
     }
     void yield_to_formation(u32 requester, const Vector3& target);
     u32 formation_yield_for() const { return formation_yield_for_; }
@@ -708,6 +709,11 @@ public:
     void set_vet_level(u8 level) { vet_level_ = level; }
     const std::vector<std::pair<u32, f32>>& damage_contributions() const { return damage_contributions_; }
     void record_damage(u32 attacker_id, f32 amount);
+    void clear_combat_tactics();
+    void observe_player_order(const UnitCommand& order, u32 tick, bool replace_queue);
+    void observe_combat_hit(const Entity& attacker, f32 loss, const SimState& sim);
+    u32 retaliation_target() const;
+    void fingerprint_combat_tactics(Fnv& fingerprint) const;
     void clear_damage_contributions() { damage_contributions_.clear(); }
 
     // Stats/telemetry system
@@ -1549,6 +1555,7 @@ private:
     void stay_aboard(f64 dt, SimContext& ctx);
     /// Run orders from the head of the queue until one holds (unit_orders.cpp).
     bool tick_orders(f64 dt, SimContext& ctx, f32 econ_eff);
+    bool tick_combat_reaction(SimContext& ctx);
     std::optional<OrderStep> order_formation_march(const UnitCommand& order, SimContext& ctx);
     /// An order's first run (on a patrol, each leg's): what Moho's task
     /// does as it is made. A Move, Patrol, Guard or Attack drops the weapons'
@@ -2054,6 +2061,23 @@ private:
     AirCourse course_;
     f32 nav_speed_ = 0;
     u32 formation_yield_for_ = 0;
+    struct Insistence {
+        CommandType type = CommandType::Stop;
+        Vector3 position;
+        u32 target = 0, order = 0, first_tick = 0;
+        u8 count = 0;
+    } insistence_;
+    struct HostilePressure {
+        u32 attacker = 0, first = 0;
+        f32 damage = 0;
+        u8 count = 0;
+    } retaliation_hits_, cover_hits_;
+    struct CombatResponse {
+        enum class Mode : u8 { None, FightBack, TakeCover };
+        Mode mode = Mode::None;
+        u32 target = 0, started = 0, last_hit = 0, last_answer = 0, cover_checked = 0;
+        Vector3 position;
+    } reaction_;
     f32 current_altitude_ = 0;   // actual Y offset above terrain
     f32 max_airspeed_ = 0;       // from blueprint Air.MaxAirspeed (fallback: max_speed_)
     f32 turn_rate_rad_ = 0;      // yaw rate rad/s, from Air.TurnSpeed (rad/s)

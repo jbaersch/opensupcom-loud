@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "blueprints/blueprint_store.hpp"
 #include "lua/lua_state.hpp"
@@ -720,6 +721,114 @@ TEST_CASE("Standoff preserves a guarded route and leaves manual movement alone",
         // A stock attack-move may stop to fight when it discovers the turret.
         CHECK(tank->position().x > 60);
     }
+}
+
+TEST_CASE("Fight Back takes real hostile damage, holds the order, and yields to Insist",
+          "[bar-tactics]") {
+    const bool firm = GENERATE(false, true);
+    osc::lua::LuaState lua;
+    SimState sim(lua.raw(), nullptr);
+    osc::lua::register_moho_bindings(lua, sim);
+    osc::lua::register_sim_bindings(lua, sim);
+    flat(sim);
+    two_armies(sim);
+    sim.build_intel_grids();
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComCombatReactions", true);
+    sim.set_game_setup(std::move(setup));
+
+    Unit* tank = walker(sim, 12, 12);
+    tank->set_motion_type("RULEUMT_Land");
+    tank->set_max_health(1000);
+    tank->set_health(1000);
+    auto weapon = std::make_unique<osc::sim::Weapon>();
+    weapon->max_range = 10;
+    weapon->damage = 1;
+    tank->add_weapon(std::move(weapon));
+    Unit* attacker = still(sim, 1, 20, 12);
+    const auto global = [&](const char* name, Unit* unit) {
+        auto* L = lua.raw();
+        lua_newtable(L);
+        lua_pushstring(L, "_c_object");
+        lua_pushlightuserdata(L, unit);
+        lua_rawset(L, -3);
+        lua_setglobal(L, name);
+    };
+    global("reaction_tank", tank);
+    global("reaction_attacker", attacker);
+
+    osc::sim::UnitCommand move;
+    move.type = CommandType::Move;
+    move.target_pos = {88, 0, 12};
+    for (int i = 0; i < (firm ? 3 : 1); ++i) {
+        sim.set_human_input_active(true);
+        sim.route_player_command({tank->entity_id()}, move, true);
+        sim.set_human_input_active(false);
+        sim.tick();
+    }
+    REQUIRE_FALSE(tank->command_queue().empty());
+    const auto oid = tank->command_queue().front().command_id;
+    REQUIRE(lua.do_string(
+        "moho.entity_methods.AdjustHealth(reaction_tank, reaction_attacker, -25)").ok());
+    CHECK(tank->retaliation_target() == 0);
+    REQUIRE(lua.do_string(
+        "moho.entity_methods.AdjustHealth(reaction_tank, reaction_attacker, -25)").ok());
+    CHECK(tank->health() == 950);
+    CHECK(tank->retaliation_target() == (firm ? 0 : attacker->entity_id()));
+    sim.tick();
+    REQUIRE_FALSE(tank->command_queue().empty());
+    CHECK(tank->command_queue().front().command_id == oid);
+    CHECK(tank->deliberately_holding_route() == !firm);
+    sim.entity_registry().unregister_entity(attacker->entity_id());
+    for (int i = 0; i < 80; ++i) sim.tick();
+    CHECK(tank->position().x > 30);
+}
+
+TEST_CASE("Take Cover keeps the move queued and resumes after the fire stops",
+          "[bar-tactics]") {
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    flat(sim);
+    two_armies(sim);
+    sim.build_intel_grids();
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComCombatReactions", true);
+    sim.set_game_setup(std::move(setup));
+
+    Unit* tank = walker(sim, 35, 11);
+    tank->set_motion_type("RULEUMT_Land");
+    tank->set_max_health(1000);
+    tank->set_health(1000);
+    auto gun = std::make_unique<osc::sim::Weapon>();
+    gun->max_range = 5;
+    gun->damage = 1;
+    tank->add_weapon(std::move(gun));
+    Unit* far = still(sim, 1, 61, 11);
+    Unit* provider = still(sim, 0, 25, 11);
+    auto shield = std::make_unique<osc::sim::Shield>();
+    shield->owner_id = provider->entity_id();
+    shield->size = 8;
+    shield->is_on = true;
+    const auto shield_id = sim.entity_registry().register_entity(std::move(shield));
+    provider->set_shield_entity_id(shield_id);
+
+    osc::sim::UnitCommand move;
+    move.type = CommandType::Move;
+    move.target_pos = {90, 0, 11};
+    move.command_id = 25;
+    tank->push_command(move, true);
+    tank->observe_combat_hit(*far, 25, sim);
+    tank->observe_combat_hit(*far, 25, sim);
+    for (int i = 0; i < 55; ++i) sim.tick();
+    CHECK(tank->position().x < 32);
+    REQUIRE_FALSE(tank->command_queue().empty());
+    CHECK(tank->command_queue().front().command_id == 25);
+    for (int i = 0; i < 170; ++i) sim.tick();
+    CHECK(tank->position().x > 65);
 }
 
 TEST_CASE("A commander on attack-move leaves the reclaiming to others; on patrol it reclaims",
