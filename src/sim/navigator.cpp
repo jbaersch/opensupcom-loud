@@ -517,7 +517,13 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
              side * side <= tol * tol * (leg_x * leg_x + leg_z * leg_z) ||
              inside_obstacle());
         if (!reached && !crossed) break;
-        if (checked_detour && sim_->avoid_formation_contact(unit, pos, next)) break;
+        if (checked_detour && sim_->avoid_formation_contact(unit, pos, next)) {
+            if (reached && ++stalled_ >= CROWD_TICKS) {
+                wait_for_new_path(unit.orientation());
+                return true;
+            }
+            break;
+        }
         // Being near a corner is not enough when the unit's actual
         // position cannot see the next leg. Keep the corner until driving
         // toward it makes that segment clear, instead of replanning the
@@ -666,10 +672,15 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
         return true;
     }
     if (sim_ && sim_->avoid_formation_contact(unit, from, pos)) {
+        if (sidestepping() && sim_->avoids_unit_contact(unit) && ++stalled_ >= CROWD_TICKS) {
+            wait_for_new_path(level);
+            return true;
+        }
         unit.set_orientation(facing);
         unit.note_drive(0, 0, top, turning);
         return true;
     }
+    if (sidestepping() && (pos.x != from.x || pos.z != from.z)) stalled_ = 0;
     unit.set_position(pos);
     unit.set_orientation(facing);
     unit.note_drive(speed, stopping ? 0.0f : target, top, turning);

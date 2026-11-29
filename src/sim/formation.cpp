@@ -623,29 +623,48 @@ void SimState::update_formation_marches() {
             return at;
         };
         std::vector<Vector3> final_slots;
-        const auto add_slot = [&](const MarchSeat& seat, Vector3 at) {
-            if (!formation_segment_clear(*this, *seat.unit, at, at)) return false;
+        const auto add_slot = [&](const MarchSeat& seat, const Vector3& from, const Vector3& at) {
+            if (!formation_segment_clear(*this, *seat.unit, from, at)) return false;
             for (size_t i = 0; i < final_slots.size(); ++i) {
                 const auto* other = seats[i].unit;
                 if (same_contact_layer(*seat.unit, *other) &&
                     flat_distance(at, final_slots[i]) <
                         seat.unit->separation_radius() + other->separation_radius()) return false;
             }
+            bool occupied = false;
+            const f32 radius = seat.unit->separation_radius();
+            entity_registry_.visit_units_in_radius(at.x, at.z, radius + formation_sweep_reach_,
+                [&](const Entity& entity) {
+                    const auto& other = static_cast<const Unit&>(entity);
+                    if (occupied || other.destroyed() || other.is_dying() || other.is_air_unit() ||
+                        other.max_speed() <= 0 || other.is_being_built() ||
+                        other.parent_entity_id() != 0 || other.transport_id() != 0 ||
+                        !same_contact_layer(*seat.unit, other) ||
+                        std::find(members.begin(), members.end(), &other) != members.end()) return;
+                    occupied = other.separation_radius() > 0 &&
+                        flat_distance(at, other.position()) < radius + other.separation_radius();
+                });
+            if (occupied) return false;
             final_slots.push_back(at);
             return true;
         };
         if (finishing) {
             if (!march.partial) {
                 for (const auto& seat : seats) {
-                    if (!add_slot(seat, final_target(*seat.unit))) break;
+                    if (!add_slot(seat, end, final_target(*seat.unit))) break;
                 }
             }
             if (final_slots.size() != seats.size()) {
                 final_slots.clear();
                 column_seats(seats, spacing);
+                f32 position = route.length();
                 for (size_t i = 0; i < seats.size(); ++i) {
-                    const f32 position = route.length() - static_cast<f32>(i) * spacing;
-                    if (position < 0 || !add_slot(seats[i], route.slot(position, 0))) break;
+                    while (position >= 0) {
+                        const Vector3 at = route.slot(position, 0);
+                        position -= spacing;
+                        if (add_slot(seats[i], at, at)) break;
+                    }
+                    if (final_slots.size() <= i) break;
                 }
             }
             if (final_slots.size() != seats.size()) {
@@ -749,15 +768,16 @@ bool SimState::avoid_formation_contact(Unit& unit, const Vector3& from, const Ve
     };
     Unit* blocker = find_contact(unit, from, to, avoiding_others);
     if (!blocker) return false;
-    if (!avoiding_others || unit.formation_yield_for() || !unit.navigator().is_moving() ||
+    if (unit.formation_yield_for() || !unit.navigator().is_moving() ||
         unit.navigator().sidestepping() || unit.navigator().holding()) return true;
 
-    const f32 travel = flat_distance(from, to);
-    const f32 fx = (to.x - from.x) / travel, fz = (to.z - from.z) / travel;
     const Vector3 at = blocker->pending_position();
     const f32 distance = unit.separation_radius() + blocker->separation_radius() + 0.5f;
     const auto* waypoint = unit.navigator().waypoint();
     const Vector3 goal = waypoint ? *waypoint : unit.navigator().goal();
+    const f32 travel = flat_distance(from, goal);
+    if (travel <= 0) return true;
+    const f32 fx = (goal.x - from.x) / travel, fz = (goal.z - from.z) / travel;
     const auto* drive = formation_drive(unit.entity_id());
     const f32 speed = drive && drive->pace > 0 ? std::min(drive->pace, unit.effective_speed())
                                                : unit.effective_speed();
@@ -770,36 +790,36 @@ bool SimState::avoid_formation_contact(Unit& unit, const Vector3& from, const Ve
                                         [](const auto& weapon) { return weapon->has_target(); });
     f32 bypass_time = std::numeric_limits<f32>::infinity();
     f32 yield_time = bypass_time;
-    std::array<Vector3, 2> bypass;
+    std::array<Vector3, 3> bypass;
     size_t bypass_points = 0;
     Vector3 yielding{};
     const auto clear = [&](const Vector3& start, const Vector3& finish) {
         return formation_segment_clear(*this, unit, start, finish) &&
                !find_contact(unit, start, finish, true);
     };
+    const Vector3 back{from.x - fx * distance, from.y, from.z - fz * distance};
+    const bool can_back_up = clear(from, back);
     for (const f32 side : {-1.0f, 1.0f}) {
         const Vector3 pocket{at.x - fz * distance * side, at.y, at.z + fx * distance * side};
-        const Vector3 detour{from.x - fz * distance * side, from.y, from.z + fx * distance * side};
-        if (clear(from, detour)) {
-            const f32 entry = time_to_step(unit, from, detour, speed);
-            if (clear(detour, goal)) {
-                const f32 cost = entry + flat_distance(detour, goal) / speed;
-                if (cost < bypass_time) {
-                    bypass_time = cost;
-                    bypass_points = 1;
-                    bypass[0] = detour;
-                }
-            } else {
-                const Vector3 past{pocket.x + fx * distance, pocket.y, pocket.z + fz * distance};
-                if (clear(detour, past) && clear(past, goal)) {
-                    const f32 cost = entry + (flat_distance(detour, past) +
-                                              flat_distance(past, goal)) / speed;
-                    if (cost < bypass_time) {
-                        bypass_time = cost;
-                        bypass_points = 2;
-                        bypass = {detour, past};
-                    }
-                }
+        const Vector3 past{pocket.x + fx * distance, pocket.y, pocket.z + fz * distance};
+        for (const bool retreat_first : {false, true}) {
+            if (retreat_first && !can_back_up) continue;
+            const auto start = retreat_first ? back : from;
+            const Vector3 detour{start.x - fz * distance * side, start.y,
+                                  start.z + fx * distance * side};
+            if (!clear(start, detour)) continue;
+            const bool one_turn = clear(detour, goal);
+            if (!one_turn && (!clear(detour, past) || !clear(past, goal))) continue;
+            const f32 exit = one_turn ? flat_distance(detour, goal)
+                                      : flat_distance(detour, past) + flat_distance(past, goal);
+            const f32 entry = retreat_first ? time_to_step(unit, from, back, speed) : 0;
+            const f32 cost = entry + time_to_step(unit, start, detour, speed) + exit / speed;
+            if (cost < bypass_time) {
+                bypass_time = cost;
+                bypass_points = 0;
+                if (retreat_first) bypass[bypass_points++] = back;
+                bypass[bypass_points++] = detour;
+                if (!one_turn) bypass[bypass_points++] = past;
             }
         }
         if (can_yield && formation_segment_clear(*this, *blocker, at, pocket) &&
