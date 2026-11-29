@@ -419,6 +419,11 @@ void mix_command(Fnv& orders, const UnitCommand& cmd, bool need_unpack) {
         orders.mix_f32(cmd.facing);
         mix_str(orders, cmd.formation);
     }
+    if (cmd.formed && is_role_formation(cmd.formation) &&
+        (cmd.type == CommandType::Move || cmd.type == CommandType::AggressiveMove)) {
+        mix_vec(orders, cmd.formation_center);
+        mix_vec(orders, cmd.slot_offset);
+    }
     // A FormAttack, and its slot until it is dropped, only then.
     if (cmd.form_attack) {
         orders.mix(0x46415454u | (cmd.has_slot ? 1ull << 32 : 0u)); // "FATT"
@@ -554,6 +559,18 @@ SimState::ChecksumParts SimState::checksum_parts() const {
     armies.mix(tick_count_);
     if (standoff_enabled_) armies.mix(0x5354414eu); // "STAN"
     if (role_formations_enabled_) armies.mix(0x524f4c45u); // "ROLE"
+    if (!role_marches_.empty()) {
+        armies.mix(role_marches_.size());
+        for (const auto& [id, march] : role_marches_) {
+            armies.mix(id);
+            mix_vec(armies, march.destination);
+            armies.mix_f32(march.progress);
+            armies.mix(march.retry_tick);
+            armies.mix(march.column);
+            armies.mix(march.route.size());
+            for (const auto& point : march.route) mix_vec(armies, point);
+        }
+    }
     for (const auto& a : armies_) mix_army(armies, *a);
     // The jammers' fakes each army holds, only where any: their places
     // about their jammers and which it knows fake (a known fake adds no

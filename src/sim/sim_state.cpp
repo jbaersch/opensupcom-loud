@@ -13,6 +13,7 @@
 #include "sim/anim_cache.hpp"
 #include "sim/bone_cache.hpp"
 #include "audio/sound_manager.hpp"
+#include "core/dmath.hpp"
 #include "core/profiler.hpp"
 #include "core/test_status.hpp"
 #include "map/pathfinder.hpp"
@@ -1464,15 +1465,37 @@ SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitComma
         if (!slots.empty()) {
             // The formation keeps its slowest surface unit's pace.
             f32 pace = 0;
+            Vector3 center{};
+            size_t center_count = 0;
             for (const auto& slot : slots) {
                 const auto* u = static_cast<const Unit*>(entity_registry_.find(slot.unit_id));
-                if (!u || u->is_air_unit() || u->effective_speed() <= 0) continue;
+                if (!u) continue;
+                if (roles) {
+                    center.x += u->position().x;
+                    center.z += u->position().z;
+                    ++center_count;
+                }
+                if (u->is_air_unit() || u->effective_speed() <= 0) continue;
                 pace = pace > 0 ? std::min(pace, u->effective_speed()) : u->effective_speed();
+            }
+            f32 heading = command.facing;
+            if (roles && !command.has_facing && center_count > 0) {
+                const auto count = static_cast<f32>(center_count);
+                const f32 dx = command.target_pos.x - center.x / count;
+                const f32 dz = command.target_pos.z - center.z / count;
+                heading = dx * dx + dz * dz > 1e-4f ? dmath::atan2(dx, dz) : 0;
             }
             for (const auto& slot : slots) {
                 UnitCommand cmd = command;
                 cmd.target_pos = slot.position;
                 if (!roles) cmd.formation.clear();
+                else {
+                    cmd.formation_center = command.target_pos;
+                    cmd.slot_offset = {slot.position.x - command.target_pos.x, 0,
+                                       slot.position.z - command.target_pos.z};
+                    cmd.has_facing = true;
+                    cmd.facing = heading;
+                }
                 cmd.speed_cap = command.form_move || roles ? pace : 0;
                 cmd.formed = command.form_move || roles;
                 out.emplace_back(slot.unit_id, std::move(cmd));
@@ -1936,6 +1959,7 @@ void SimState::advance_tick() {
     }
 
     tick_armies();
+    update_formation_marches();
     tick_unit_orders();
     {
         PROFILE_ZONE("Sim::threads");

@@ -152,6 +152,8 @@ struct UnitCommand {
     /// formation then).
     bool has_slot = false;
     Vector3 slot_offset;
+    /// The common anchor of a role formation's destination slots.
+    Vector3 formation_center;
     /// An Attack's target point on its unit (Moho's CAiTarget targetPoint);
     /// -1: the unit's centre.
     i32 target_point = -1;

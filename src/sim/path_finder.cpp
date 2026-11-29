@@ -8,6 +8,14 @@
 
 namespace osc::sim::path {
 
+i32 default_pathcap(u32 extent) {
+    if (extent < 512) return 500;
+    if (extent < 1024) return 1000;
+    if (extent < 2048) return 2000;
+    if (extent < 4096) return 10000;
+    return 20000;
+}
+
 namespace {
 
 bool strict(const OccupancyRect& r) {

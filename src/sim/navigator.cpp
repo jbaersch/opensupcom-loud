@@ -202,16 +202,6 @@ u32 layer_token(const std::string& layer) {
     return 0;
 }
 
-/// Moho's default pathcap by the map's larger side (CArmyImpl
-/// ResolveDefaultPathCapacity).
-i32 default_pathcap(u32 extent) {
-    if (extent < 512) return 500;
-    if (extent < 1024) return 1000;
-    if (extent < 2048) return 2000;
-    if (extent < 4096) return 10000;
-    return 20000;
-}
-
 } // namespace
 
 void Navigator::navigate(Unit& unit) {
@@ -289,7 +279,7 @@ void Navigator::navigate(Unit& unit) {
     nav.surfacing_sub = unit.motion_type() == "RULEUMT_SurfacingSub";
     const OccupancyRect playable = sim_->move_bounds(unit.army(), false);
     path::PathWorld world{map, &sim_->occupancy(), playable, army->use_whole_map(),
-                          default_pathcap(std::max(map->map_width(), map->map_height()))};
+                          path::default_pathcap(std::max(map->map_width(), map->map_height()))};
     world.blockers = &sim_->unit_blockers();
     world.owner = unit.entity_id();
     moho_.update(nav, world, army->path_queue());

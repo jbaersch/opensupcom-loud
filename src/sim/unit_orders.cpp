@@ -574,6 +574,35 @@ OrderStep Unit::order_stop(lua_State* L) {
     return OrderStep::Next;
 }
 
+std::optional<OrderStep> Unit::order_formation_march(const UnitCommand& order, SimContext& ctx) {
+    const auto* drive = ctx.sim ? ctx.sim->formation_drive(entity_id()) : nullptr;
+    if (!drive || drive->command != order.command_id) return std::nullopt;
+    if (drive->arrived) {
+        release_navigator();
+        command_queue_.pop_front();
+        return OrderStep::Next;
+    }
+    if (drive->waiting) {
+        if (navigator_.busy() && !navigator_.holding()) navigator_.hold(1, entity_id());
+        if (navigator_.busy()) nav_update(drive->pace);
+        return OrderStep::Hold;
+    }
+
+    const auto& requested = navigator_.goal();
+    const f32 dx = drive->target.x - requested.x, dz = drive->target.z - requested.z;
+    // Keep a steering sidestep/hold already in progress. New targets are
+    // close along the common route, so there is no independent long chase.
+    if (!navigator_.busy() ||
+        (!navigator_.sidestepping() && !navigator_.holding() && dx * dx + dz * dz >= 0.25f)) {
+        if (formation_segment_clear(*ctx.sim, *this, position(), drive->target))
+            navigator_.set_goal(drive->target);
+        else
+            set_path_goal(drive->target, ctx);
+    }
+    nav_update(drive->pace);
+    return OrderStep::Hold;
+}
+
 OrderStep Unit::order_move(UnitCommand& cmd, SimContext& ctx) {
     // Its move aborted by a Warp as it ran: Moho's move task hears it as a
     // failure and the order ends, the unit coasting to a stop
@@ -585,6 +614,9 @@ OrderStep Unit::order_move(UnitCommand& cmd, SimContext& ctx) {
             stop_air();
         }
         return OrderStep::Next;
+    }
+    if (cmd.formed && is_role_formation(cmd.formation)) {
+        if (const auto step = order_formation_march(cmd, ctx)) return *step;
     }
     if ((!navigator_.is_moving() && !navigator_.ended()) ||
         navigator_.goal().x != cmd.target_pos.x || navigator_.goal().z != cmd.target_pos.z) {
@@ -1272,6 +1304,9 @@ OrderStep Unit::order_patrol(UnitCommand& cmd, SimContext& ctx) {
             }
             return break_off(std::move(order));
         }
+    }
+    if (cmd.type == CommandType::AggressiveMove && cmd.formed && is_role_formation(cmd.formation)) {
+        if (const auto step = order_formation_march(cmd, ctx)) return *step;
     }
     if ((!navigator_.is_moving() && !navigator_.ended()) ||
         navigator_.goal().x != cmd.target_pos.x || navigator_.goal().z != cmd.target_pos.z) {

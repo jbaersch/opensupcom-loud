@@ -7,6 +7,7 @@
 #include "sim/command_scheduler.hpp"
 #include "sim/economy_event.hpp"
 #include "sim/entity_registry.hpp"
+#include "sim/formation.hpp"
 #include "sim/ieffect.hpp"
 #include "sim/intel_sources.hpp"
 #include "sim/occupancy.hpp"
@@ -421,6 +422,10 @@ public:
     bool cheats_option() const { return cheats_enabled_; }
     bool standoff_enabled() const { return standoff_enabled_; }
     bool role_formations_enabled() const { return role_formations_enabled_; }
+    const FormationDrive* formation_drive(u32 unit) const {
+        const auto it = role_drives_.find(unit);
+        return it == role_drives_.end() ? nullptr : &it->second;
+    }
     f32 standoff_defense_reach() const { return standoff_defense_reach_; }
     bool army_has_player(i32 army) const {
         const auto sources = army_sources_.find(army);
@@ -1004,6 +1009,7 @@ private:
     void navigate_units(const std::vector<u32>& ids);
     /// Moho's stage B: each unit's orders, in creation order.
     void tick_unit_orders();
+    void update_formation_marches();
     /// Moho's stage A (CTaskStage::UserFrame over Entity::TaskTick): each entity in the walk's
     /// order steps; an attached one waits for its parent and follows it.
     void update_entities();
@@ -1124,6 +1130,8 @@ private:
     bool cheats_enabled_ = false;
     bool standoff_enabled_ = false;
     bool role_formations_enabled_ = false;
+    std::map<u64, FormationMarch> role_marches_;
+    std::unordered_map<u32, FormationDrive> role_drives_; // rebuilt before unit orders
     f32 standoff_defense_reach_ = 0; // derived from the world before entities step
     i32 paused_by_ = -1;               // see request_pause
     u32 pause_serial_ = 0;

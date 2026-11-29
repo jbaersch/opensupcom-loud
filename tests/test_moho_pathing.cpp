@@ -29,6 +29,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -631,6 +632,50 @@ TEST_CASE("With Moho pathing a formation of nine goes through the gap to its slo
         const auto want = osc::sim::footprint_rect(tanks[i]->footprint(), slot(i).x, slot(i).z);
         CHECK(at.x0 == want.x0);
         CHECK(at.z0 == want.z0);
+    }
+}
+
+TEST_CASE("Role formation keeps a common route with mixed speeds and resumes after a save",
+          "[role-formations][formation]") {
+    const auto scene = [](World& world) {
+        osc::sim::GameSetup setup;
+        setup.scenario = "/maps/test/test_scenario.lua";
+        setup.options.set_bool("OpenSupComRoleFormations", true);
+        world.sim.set_game_setup(std::move(setup));
+        world.sim.set_victory_condition("sandbox");
+        auto* fast = world.make("tank", 24.5f, 53.5f);
+        auto* slow = world.make("bigtank", 24.5f, 58.5f);
+        fast->set_max_speed(8);
+        slow->set_max_speed(2);
+        return std::array<Unit*, 2>{fast, slow};
+    };
+    World a(true);
+    const auto members = scene(a);
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.formation = osc::sim::kRoleLine;
+    order.target_pos = {95.5f, 10, 56.5f};
+    a.sim.route_command({members[0]->entity_id(), members[1]->entity_id()}, order, true);
+    REQUIRE_FALSE(members[0]->command_queue().empty());
+    a.sim.set_recording(true);
+    for (int tick = 0; tick < 60; ++tick) a.sim.tick();
+    CHECK(members[0]->position().x > 25);
+    CHECK(std::abs(members[0]->position().x - members[1]->position().x) < 8);
+    auto save = osc::sim::save_game(a.sim, "role formation");
+    REQUIRE_FALSE(save.snapshot.empty());
+    World b(true);
+    scene(b);
+    const auto error = osc::sim::load_snapshot(b.sim, save.snapshot);
+    INFO(error);
+    REQUIRE(error.empty());
+    for (int tick = 0; tick < 850 && !members[0]->command_queue().empty(); ++tick) {
+        a.sim.tick();
+        b.sim.tick();
+        REQUIRE(a.sim.compute_sync_checksum() == b.sim.compute_sync_checksum());
+    }
+    for (const Unit* member : members) {
+        CHECK(member->command_queue().empty());
+        CHECK(member->position().x > 92);
     }
 }
 

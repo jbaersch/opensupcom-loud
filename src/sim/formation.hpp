@@ -17,6 +17,7 @@ class Terrain;
 namespace osc::sim {
 
 class EntityRegistry;
+class SimState;
 class Unit;
 
 /// Where one unit of a formation order goes.
@@ -42,6 +43,28 @@ inline constexpr std::string_view kRoleBox = "Role Box";
 inline constexpr std::string_view kRoleColumn = "Role Column";
 bool is_role_formation(std::string_view name);
 FormationMember formation_member(const Unit& unit, const Vector3& position);
+
+/// One route through cells that every surface member's footprint can use.
+std::vector<Vector3> plan_formation_route(SimState& sim, const std::vector<Unit*>& members,
+                                         const Vector3& origin, const Vector3& destination);
+bool formation_segment_clear(SimState& sim, const Unit& unit, const Vector3& from,
+                             const Vector3& to);
+
+struct FormationMarch {
+    Vector3 destination;
+    std::vector<Vector3> route;
+    f32 progress = 0;
+    u32 retry_tick = 0;
+    bool column = false;
+};
+
+struct FormationDrive {
+    u32 command = 0;
+    Vector3 target;
+    f32 pace = 0;
+    bool waiting = true;
+    bool arrived = false;
+};
 
 /// /lua/formations.lua's AirFormations, else its SurfaceFormations (FORMATION_GetScriptName)
 std::vector<std::string> formation_scripts(lua_State* L, bool air);

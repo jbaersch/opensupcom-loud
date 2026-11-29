@@ -1547,6 +1547,7 @@ private:
     void stay_aboard(f64 dt, SimContext& ctx);
     /// Run orders from the head of the queue until one holds (unit_orders.cpp).
     bool tick_orders(f64 dt, SimContext& ctx, f32 econ_eff);
+    std::optional<OrderStep> order_formation_march(const UnitCommand& order, SimContext& ctx);
     /// An order's first run (on a patrol, each leg's): what Moho's task
     /// does as it is made. A Move, Patrol, Guard or Attack drops the weapons'
     /// targets of an immobile NeedUnpack unit, so its weapon packs up and

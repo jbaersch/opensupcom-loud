@@ -490,6 +490,13 @@ void SimState::retarget_command(const SimCallbackEntry& cb,
             to = clamp_to_no_rush(*o.unit, to);
         }
         to.y = terrain() ? terrain()->get_surface_height(to.x, to.z) : 0.0f;
+        if (c->formed && is_role_formation(c->formation) &&
+            (c->type == CommandType::Move || c->type == CommandType::AggressiveMove)) {
+            c->formation_center.x += point.x - mean.x;
+            c->formation_center.z += point.z - mean.z;
+            c->slot_offset.x = to.x - c->formation_center.x;
+            c->slot_offset.z = to.z - c->formation_center.z;
+        }
         c->target_pos = to;
         forget_target(*c);
     }
