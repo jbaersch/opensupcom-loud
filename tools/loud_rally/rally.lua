@@ -110,9 +110,17 @@ local function assembled(platoon, at)
     return near, total
 end
 
+local function atStage(platoon, at, near, total)
+    if total == 0 or near ~= total then
+        return false
+    end
+    local center = platoon:GetPlatoonPosition()
+    return center and distance(center, at) <= arrivalRadius
+end
+
 function IsAssembled(platoon, at)
     local near, total = assembled(platoon, at)
-    return total > 0 and near == total
+    return atStage(platoon, at, near, total)
 end
 
 --- Holds the original LandForce plan so its next iteration can merge nearby
@@ -151,14 +159,17 @@ function Regroup(platoon, brain, origin, enemy, threat, formation, state)
         platoon.MoveThread = platoon:ForkThread(platoon.MovePlatoon, path, formation, false, 12)
         local deadline = GetGameTick() + math.ceil(time * 20) + reinforcementWait
         local near, total = early, count
-        while brain:PlatoonExists(platoon) and near < total and GetGameTick() < deadline do
+        while brain:PlatoonExists(platoon) and not atStage(platoon, at, near, total)
+                and GetGameTick() < deadline do
             WaitTicks(21)
             near, total = assembled(platoon, at)
         end
         if brain:PlatoonExists(platoon) then
-            LOG(string.format('OpenSupCom LOUD rally: %s assembled %d/%d at %.1f %.1f rally=%s',
-                brain.Nickname, near, total, at[1], at[3], state.move))
-            if near == total and total > 0 then
+            local complete = atStage(platoon, at, near, total)
+            local result = complete and 'assembled' or 'gathered'
+            LOG(string.format('OpenSupCom LOUD rally: %s %s %d/%d at %.1f %.1f rally=%s',
+                brain.Nickname, result, near, total, at[1], at[3], state.move))
+            if complete then
                 state.waitSince = GetGameTick()
             end
         end
