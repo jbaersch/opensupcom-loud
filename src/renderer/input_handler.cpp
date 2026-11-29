@@ -1436,6 +1436,13 @@ std::optional<IssuedCommand> InputHandler::click_in_command_mode(
     if (ids.empty() && attack_movers.empty()) return std::nullopt;
 
     cmd.target_pos = {wx, surface_y(wx, wz), wz};
+    const auto apply_role_formation = [&](sim::UnitCommand& move, size_t member_count) {
+        if (sim.role_formations_enabled() && member_count > 1) {
+            move.formation = sim::kRoleLine;
+            move.form_move = true;
+        }
+    };
+    if (cmd.type == sim::CommandType::Move) apply_role_formation(cmd, ids.size());
     out.position = cmd.target_pos;
     out.target_id = cmd.target_id;
     // Player-issued order: routed so a networked match broadcasts it.
@@ -1495,6 +1502,7 @@ std::optional<IssuedCommand> InputHandler::click_in_command_mode(
     if (!attack_movers.empty()) {
         sim::UnitCommand move = cmd;
         move.type = sim::CommandType::AggressiveMove;
+        apply_role_formation(move, attack_movers.size());
         sim.route_player_command(attack_movers, move, !shift);
     }
     sim.set_human_input_active(false);

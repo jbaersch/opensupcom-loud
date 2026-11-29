@@ -8,6 +8,7 @@
 #include "map/terrain.hpp"
 #include "renderer/input_handler.hpp"
 #include "sim/army_brain.hpp"
+#include "sim/formation.hpp"
 #include "sim/manipulator.hpp"
 #include "sim/navigator.hpp"
 #include "sim/prop.hpp"
@@ -792,6 +793,56 @@ TEST_CASE("An Attack on bare ground attack-moves a mobile unit on ReturnFire, an
     for (const auto& c : holding->command_queue()) {
         CHECK(c.type != CommandType::AggressiveMove);
     }
+}
+
+TEST_CASE("A Role Line attack-move fires in range without detaching for a chase",
+          "[role-formations][formation]") {
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    flat(sim);
+    two_armies(sim);
+    sim.build_intel_grids();
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+
+    Unit* light = walker(sim, 10, 10);
+    Unit* heavy = walker(sim, 10, 17);
+    light->set_guard_scan_radius(28);
+    heavy->set_max_speed(2);
+    for (Unit* member : {light, heavy}) {
+        member->add_command_cap("RULEUCC_Attack");
+        member->set_motion_type("RULEUMT_Land");
+    }
+    auto gun = std::make_unique<osc::sim::Weapon>();
+    gun->damage = 1;
+    gun->max_range = 10;
+    light->add_weapon(std::move(gun));
+    Unit* enemy = still(sim, 1, 17, 10);
+
+    osc::renderer::InputHandler input;
+    input.set_player_army(0);
+    input.set_selected({light->entity_id(), heavy->entity_id()});
+    osc::renderer::CommandMode mode;
+    mode.mode = "order";
+    mode.name = "RULEUCC_Attack";
+    REQUIRE(input.click_in_command_mode(sim, mode, 85, 14, false));
+    sim.tick();
+    REQUIRE_FALSE(light->command_queue().empty());
+    const auto order_id = light->command_queue().front().command_id;
+    for (int tick = 0; tick < 15; ++tick) {
+        for (const Unit* member : {light, heavy}) {
+            REQUIRE_FALSE(member->command_queue().empty());
+            const auto& order = member->command_queue().front();
+            CHECK(order.command_id == order_id);
+            CHECK(order.type == CommandType::AggressiveMove);
+            CHECK(order.formation == osc::sim::kRoleLine);
+            CHECK(order.speed_cap == 2.0f);
+        }
+        CHECK(std::abs(light->ground_speed()) <= 2.0f);
+        sim.tick();
+    }
+    CHECK(light->weapons().front()->target_entity_id == enemy->entity_id());
 }
 
 TEST_CASE("Reclaim takes only what Moho lets it reclaim", "[reclaim]") {

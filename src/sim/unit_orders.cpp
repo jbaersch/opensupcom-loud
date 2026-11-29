@@ -11,6 +11,7 @@
 #include "sim/build_placement.hpp"
 #include "sim/build_site_props.hpp"
 #include "sim/entity_registry.hpp"
+#include "sim/formation.hpp"
 #include "sim/sim_state.hpp"
 #include "sim/work_range.hpp"
 #include "map/terrain.hpp"
@@ -1243,7 +1244,12 @@ OrderStep Unit::order_patrol(UnitCommand& cmd, SimContext& ctx) {
             refuel.target_pos = pad->position();
             return break_off(std::move(refuel));
         }
-        if (Entity* enemy = find_patrol_target(cmd, ctx)) {
+        const bool squad_advance = ctx.sim && ctx.sim->role_formations_enabled() &&
+                                   cmd.type == CommandType::AggressiveMove && cmd.formed &&
+                                   is_role_formation(cmd.formation);
+        // The weapons still acquire targets. Keep this common move at the
+        // head, so a fast member cannot enter a separate attack chase.
+        if (Entity* enemy = squad_advance ? nullptr : find_patrol_target(cmd, ctx)) {
             UnitCommand attack;
             attack.type = CommandType::Attack;
             attack.target_id = enemy->entity_id();
