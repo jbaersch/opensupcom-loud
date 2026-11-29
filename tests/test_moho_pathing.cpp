@@ -655,8 +655,12 @@ TEST_CASE("Role formation keeps a common route with mixed speeds and resumes aft
     order.type = osc::sim::CommandType::Move;
     order.formation = osc::sim::kRoleLine;
     order.target_pos = {95.5f, 10, 56.5f};
+    order.has_facing = true;
+    order.facing = 0;
     a.sim.route_command({members[0]->entity_id(), members[1]->entity_id()}, order, true);
     REQUIRE_FALSE(members[0]->command_queue().empty());
+    std::array<osc::sim::Vector3, 2> slots{members[0]->command_queue().front().target_pos,
+                                         members[1]->command_queue().front().target_pos};
     a.sim.set_recording(true);
     for (int tick = 0; tick < 60; ++tick) a.sim.tick();
     CHECK(members[0]->position().x > 25);
@@ -673,9 +677,12 @@ TEST_CASE("Role formation keeps a common route with mixed speeds and resumes aft
         b.sim.tick();
         REQUIRE(a.sim.compute_sync_checksum() == b.sim.compute_sync_checksum());
     }
-    for (const Unit* member : members) {
+    for (size_t i = 0; i < members.size(); ++i) {
+        const auto* member = members[i];
         CHECK(member->command_queue().empty());
         CHECK(member->position().x > 92);
+        CHECK(std::abs(member->position().x - slots[i].x) < 1.6f);
+        CHECK(std::abs(member->position().z - slots[i].z) < 1.6f);
     }
 }
 

@@ -592,12 +592,19 @@ std::optional<OrderStep> Unit::order_formation_march(const UnitCommand& order, S
     const f32 dx = drive->target.x - requested.x, dz = drive->target.z - requested.z;
     // Keep a steering sidestep/hold already in progress. New targets are
     // close along the common route, so there is no independent long chase.
-    if (!navigator_.busy() ||
+    if (!navigator_.busy() || navigator_.status() == Navigator::Status::WaitingForPath ||
         (!navigator_.sidestepping() && !navigator_.holding() && dx * dx + dz * dz >= 0.25f)) {
-        if (formation_segment_clear(*ctx.sim, *this, position(), drive->target))
+        const bool failed = navigator_.status() == Navigator::Status::WaitingForPath;
+        const bool clear = formation_segment_clear(*ctx.sim, *this, position(), drive->target);
+        if (clear && !failed) {
             navigator_.set_goal(drive->target);
-        else
+        } else if (drive->assembling) {
             set_path_goal(drive->target, ctx);
+        } else if (clear) {
+            navigator_.set_goal(drive->target);
+        } else {
+            return OrderStep::Hold;
+        }
     }
     nav_update(drive->pace);
     return OrderStep::Hold;

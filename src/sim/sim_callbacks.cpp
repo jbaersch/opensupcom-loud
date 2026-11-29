@@ -494,6 +494,8 @@ void SimState::retarget_command(const SimCallbackEntry& cb,
             (c->type == CommandType::Move || c->type == CommandType::AggressiveMove)) {
             c->formation_center.x += point.x - mean.x;
             c->formation_center.z += point.z - mean.z;
+            c->formation_center = clamp_to_playable(c->formation_center, o.unit->army());
+            if (no_rush) c->formation_center = clamp_to_no_rush(*o.unit, c->formation_center);
             c->slot_offset.x = to.x - c->formation_center.x;
             c->slot_offset.z = to.z - c->formation_center.z;
         }

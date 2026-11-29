@@ -3,9 +3,11 @@
 #include "sim/entity.hpp"
 
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 struct lua_State;
@@ -51,12 +53,13 @@ bool formation_segment_clear(SimState& sim, const Unit& unit, const Vector3& fro
                              const Vector3& to);
 
 struct FormationMarch {
-    Vector3 destination;
     std::vector<Vector3> route;
+    std::map<u32, f32> member_progress;
     f32 progress = 0;
     u32 retry_tick = 0;
     bool column = false;
 };
+using FormationMarchKey = std::tuple<u64, f32, f32>; // command and anchor
 
 struct FormationDrive {
     u32 command = 0;
@@ -64,6 +67,7 @@ struct FormationDrive {
     f32 pace = 0;
     bool waiting = true;
     bool arrived = false;
+    bool assembling = false;
 };
 
 /// /lua/formations.lua's AirFormations, else its SurfaceFormations (FORMATION_GetScriptName)

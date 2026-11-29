@@ -1130,7 +1130,7 @@ private:
     bool cheats_enabled_ = false;
     bool standoff_enabled_ = false;
     bool role_formations_enabled_ = false;
-    std::map<u64, FormationMarch> role_marches_;
+    std::map<FormationMarchKey, FormationMarch> role_marches_;
     std::unordered_map<u32, FormationDrive> role_drives_; // rebuilt before unit orders
     f32 standoff_defense_reach_ = 0; // derived from the world before entities step
     i32 paused_by_ = -1;               // see request_pause

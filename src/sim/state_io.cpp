@@ -26,7 +26,7 @@ namespace osc::sim {
 namespace {
 
 constexpr char kMagic[8] = {'O', 'S', 'C', 'S', 'I', 'M', '0', '1'};
-constexpr u32 kVersion = 78; // 2: entities' wanted loops (M216b); 3: emitter overrides (M214d);
+constexpr u32 kVersion = 79; // 2: entities' wanted loops (M216b); 3: emitter overrides (M214d);
                              // 4: jammers' fake blips (M215e); 5: intel handles (M215g);
                              // 6: weapons' lead physics;
                              // 7: unit cap costs, the army's cap exemption, build cap waits;
@@ -106,6 +106,7 @@ constexpr u32 kVersion = 78; // 2: entities' wanted loops (M216b); 3: emitter ov
                              // 76: Standoff option, held order and automatic attack provenance
                              // 77: the role formations option
                              // 78: active role marches and their shared destinations
+                             // 79: role march subgroups and actual member progress
 
 
 // Past any game's ids (entities_ is indexed by id: a late game's runs to a
@@ -331,14 +332,21 @@ void StateIO::save(StateWriter& w, const SimState& sim) {
     w.b(sim.standoff_enabled_);
     w.b(sim.role_formations_enabled_);
     w.size(sim.role_marches_.size());
-    for (const auto& [id, march] : sim.role_marches_) {
+    for (const auto& [key, march] : sim.role_marches_) {
+        const auto [id, x, z] = key;
         w.u64v(id);
-        w.vec3(march.destination);
+        w.f32v(x);
+        w.f32v(z);
         w.f32v(march.progress);
         w.u32v(march.retry_tick);
         w.b(march.column);
         w.size(march.route.size());
         for (const auto& point : march.route) w.vec3(point);
+        w.size(march.member_progress.size());
+        for (const auto& [member, progress] : march.member_progress) {
+            w.u32v(member);
+            w.f32v(progress);
+        }
     }
     w.i32v(sim.paused_by_);
     w.u32v(sim.pause_serial_);
@@ -558,8 +566,8 @@ void StateIO::load(StateReader& r, SimState& sim) {
     sim.role_marches_.clear();
     const size_t marches = r.size(33);
     for (size_t i = 0; i < marches; ++i) {
-        auto& march = sim.role_marches_[r.u64v()];
-        march.destination = r.vec3();
+        const FormationMarchKey key{r.u64v(), r.f32v(), r.f32v()};
+        auto& march = sim.role_marches_[key];
         march.progress = r.f32v();
         march.retry_tick = r.u32v();
         march.column = r.b();
@@ -567,6 +575,11 @@ void StateIO::load(StateReader& r, SimState& sim) {
         if (points == 1) r.fail("a role formation route needs at least two points");
         march.route.reserve(points);
         for (size_t point = 0; point < points; ++point) march.route.push_back(r.vec3());
+        const size_t members = r.size(8);
+        for (size_t member = 0; member < members; ++member) {
+            const u32 id = r.u32v();
+            march.member_progress[id] = r.f32v();
+        }
     }
     sim.paused_by_ = r.i32v();
     sim.pause_serial_ = r.u32v();

@@ -374,6 +374,9 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
     // closed-in escape route, just as Moho refuses only a valid-to-invalid
     // step. Air and Moho navigation keep their own movement contracts.
     const auto default_blocked = [&](const Vector3& to) {
+        if (sim_ && sim_->formation_drive(unit.entity_id()) &&
+            formation_segment_clear(*sim_, unit, from, from) &&
+            !formation_segment_clear(*sim_, unit, from, to)) return true;
         if (moho_active_ || !sim_ || !sim_->pathfinding_grid() || !sim_->pathfinder()) return false;
         const auto& grid = *sim_->pathfinding_grid();
         u32 gx = 0, gz = 0;

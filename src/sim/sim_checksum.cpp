@@ -561,14 +561,21 @@ SimState::ChecksumParts SimState::checksum_parts() const {
     if (role_formations_enabled_) armies.mix(0x524f4c45u); // "ROLE"
     if (!role_marches_.empty()) {
         armies.mix(role_marches_.size());
-        for (const auto& [id, march] : role_marches_) {
+        for (const auto& [key, march] : role_marches_) {
+            const auto [id, x, z] = key;
             armies.mix(id);
-            mix_vec(armies, march.destination);
+            armies.mix_f32(x);
+            armies.mix_f32(z);
             armies.mix_f32(march.progress);
             armies.mix(march.retry_tick);
             armies.mix(march.column);
             armies.mix(march.route.size());
             for (const auto& point : march.route) mix_vec(armies, point);
+            armies.mix(march.member_progress.size());
+            for (const auto& [member, progress] : march.member_progress) {
+                armies.mix(member);
+                armies.mix_f32(progress);
+            }
         }
     }
     for (const auto& a : armies_) mix_army(armies, *a);

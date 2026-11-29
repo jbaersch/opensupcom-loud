@@ -1490,9 +1490,18 @@ SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitComma
                 cmd.target_pos = slot.position;
                 if (!roles) cmd.formation.clear();
                 else {
-                    cmd.formation_center = command.target_pos;
-                    cmd.slot_offset = {slot.position.x - command.target_pos.x, 0,
-                                       slot.position.z - command.target_pos.z};
+                    const auto* u = static_cast<const Unit*>(entity_registry_.find(slot.unit_id));
+                    Vector3 anchor = u ? clamp_to_playable(command.target_pos, u->army())
+                                       : command.target_pos;
+                    if (u && no_rush_active()) anchor = clamp_to_no_rush(*u, anchor);
+                    cmd.target_pos.x += anchor.x - command.target_pos.x;
+                    cmd.target_pos.z += anchor.z - command.target_pos.z;
+                    if (u) {
+                        cmd.target_pos = clamp_to_playable(cmd.target_pos, u->army());
+                        if (no_rush_active()) cmd.target_pos = clamp_to_no_rush(*u, cmd.target_pos);
+                    }
+                    cmd.formation_center = anchor;
+                    cmd.slot_offset = {cmd.target_pos.x - anchor.x, 0, cmd.target_pos.z - anchor.z};
                     cmd.has_facing = true;
                     cmd.facing = heading;
                 }
