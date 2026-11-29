@@ -376,6 +376,7 @@ void mix_command(Fnv& orders, const UnitCommand& cmd, bool need_unpack) {
     // An order a NeedUnpack unit has begun (its pack-up done), only
     // then: other units' orders hash as before.
     if (cmd.begun && need_unpack) orders.mix(0x4245474eu); // "BEGN"
+    if (cmd.from_weapon_auto) orders.mix(0x4155544fu); // "AUTO"
     // A guard's fight and its way home, only then.
     if (cmd.from_guard || cmd.guard_returning) {
         orders.mix(0x47415244u); // "GARD"
@@ -482,6 +483,10 @@ void mix_orders(Fnv& orders, const Unit& u) {
 /// Moho pathing's state when it is on.
 void mix_navigation(Fnv& navigation, const Unit& u, bool moho_pathing) {
     navigation.mix(u.entity_id());
+    if (u.standoff_order() != 0) {
+        navigation.mix(0x5354414eu); // "STAN"
+        navigation.mix(u.standoff_order());
+    }
     navigation.mix(static_cast<u64>(u.navigator().status()));
     mix_vec(navigation, u.navigator().goal());
     mix_vec(navigation, u.velocity());
@@ -547,6 +552,7 @@ SimState::ChecksumParts SimState::checksum_parts() const {
 
     Fnv armies;
     armies.mix(tick_count_);
+    if (standoff_enabled_) armies.mix(0x5354414eu); // "STAN"
     for (const auto& a : armies_) mix_army(armies, *a);
     // The jammers' fakes each army holds, only where any: their places
     // about their jammers and which it knows fake (a known fake adds no

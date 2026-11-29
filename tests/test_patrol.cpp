@@ -654,6 +654,73 @@ TEST_CASE("An attack-move goes for an enemy near its route, then ends where it a
     CHECK(tank->position().x > 95.0f);
 }
 
+TEST_CASE("Standoff preserves a guarded route and leaves manual movement alone", "[standoff]") {
+    bool enabled = true;
+    bool visible = true;
+    bool retreat = false;
+    CommandType type = CommandType::AggressiveMove;
+    SECTION("Auto advance holds outside the defense") {}
+    SECTION("The same advance crosses with the game option off") { enabled = false; }
+    SECTION("An unseen defense does not change the order") { visible = false; }
+    SECTION("An explicit move crosses") { type = CommandType::Move; }
+    SECTION("An order can leave the envelope") { retreat = true; }
+
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    flat(sim);
+    two_armies(sim);
+    sim.build_intel_grids();
+    sim.set_fog_of_war(visible ? "none" : "explored");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComStandoff", enabled);
+    sim.set_game_setup(std::move(setup));
+
+    const osc::f32 trail = retreat ? 11.0f : 10.0f;
+    Unit* tank = walker(sim, retreat ? 53.0f : 10.0f, trail);
+    tank->set_motion_type("RULEUMT_Land");
+    tank->set_drive({.max_accel = 50, .max_brake = 5});
+    tank->set_max_health(100000);
+    tank->set_health(100000);
+    tank->set_guard_scan_radius(5);
+    auto tank_gun = std::make_unique<osc::sim::Weapon>();
+    tank_gun->max_range = 5;
+    tank_gun->damage = 1;
+    tank->add_weapon(std::move(tank_gun));
+
+    Unit* defense = still(sim, 1, 72.0f, retreat ? trail : 14.0f);
+    defense->set_immobile(true);
+    auto defense_gun = std::make_unique<osc::sim::Weapon>();
+    defense_gun->max_range = 25;
+    defense_gun->damage = 1;
+    defense->add_weapon(std::move(defense_gun));
+
+    osc::sim::UnitCommand order;
+    order.type = type;
+    order.target_pos = {retreat ? 21.0f : 100.0f, 0, trail};
+    order.command_id = 17;
+    tank->push_command(order, true);
+    for (int tick = 0; tick < 260; ++tick) sim.tick();
+
+    if (retreat) {
+        CHECK(tank->position().x < 22);
+    } else if (enabled && visible && type == CommandType::AggressiveMove) {
+        CHECK(tank->position().x > 40);
+        CHECK(tank->position().x < 48);
+        REQUIRE_FALSE(tank->command_queue().empty());
+        CHECK(tank->command_queue().front().command_id == order.command_id);
+        sim.entity_registry().unregister_entity(defense->entity_id());
+        for (int tick = 0; tick < 350; ++tick) sim.tick();
+        CHECK(tank->position().x > 95);
+    } else if (type == CommandType::Move) {
+        CHECK(tank->position().x > 95);
+    } else {
+        // A stock attack-move may stop to fight when it discovers the turret.
+        CHECK(tank->position().x > 60);
+    }
+}
+
 TEST_CASE("A commander on attack-move leaves the reclaiming to others; on patrol it reclaims",
           "[patrol][attack-move]") {
     // Moho's patrol task in formation, as an attack-move's always is: COMMAND

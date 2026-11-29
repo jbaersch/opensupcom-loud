@@ -4,6 +4,8 @@
 #include "sim/entity.hpp" // Vector3
 #include "sim/path_navigator.hpp"
 
+#include <algorithm>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -41,6 +43,9 @@ public:
     /// The waypoint it drives at now, while it has one.
     const Vector3* waypoint() const {
         return waypoint_index_ < waypoints_.size() ? &waypoints_[waypoint_index_] : nullptr;
+    }
+    std::span<const Vector3> remaining_waypoints() const {
+        return std::span(waypoints_).subspan(std::min(waypoint_index_, waypoints_.size()));
     }
     Status status() const { return status_; }
     /// True only while following a path. False while waiting for one, so the

@@ -274,6 +274,7 @@ void Navigator::navigate(Unit& unit) {
     nav.y = pos.y;
     nav.z = pos.z;
     nav.moved = moved;
+    nav.deliberately_held = unit.deliberately_holding_route();
     nav.immobile = unit.immobile();
     nav.attacking = unit.has_unit_state("Attacking");
     nav.layer = layer_token(unit.layer());

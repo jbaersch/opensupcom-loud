@@ -392,7 +392,7 @@ void PathNavigator::update(const NavUnit& unit, const PathWorld& world, PathQueu
     if (current_ != target_ && !target_within_one_cell_ && !repath &&
         unit.tick % 7 == unit.probe_bucket && way_ahead_blocked(dist))
         repath = true;
-    if (!unit.moved && !unit.immobile) ++no_progress_ticks_;
+    if (!unit.moved && !unit.immobile && !unit.deliberately_held) ++no_progress_ticks_;
     else no_progress_ticks_ = 0;
     // Halfway to its target cell (the threshold is half the way it had; a
     // new path's is infinite), it looks for the next one.

@@ -414,6 +414,7 @@ void StateIO::save(StateWriter& w, const UnitCommand& c) {
     w.vec3(c.patrol_from);
     w.b(c.begun);
     w.b(c.from_guard);
+    w.b(c.from_weapon_auto);
     w.b(c.guard_returning);
     w.b(c.leash_armed);
     w.u32v(c.leash_anchor_id);
@@ -471,6 +472,7 @@ void StateIO::load(StateReader& r, UnitCommand& c) {
     c.patrol_from = r.vec3();
     c.begun = r.b();
     c.from_guard = r.b();
+    c.from_weapon_auto = r.b();
     c.guard_returning = r.b();
     c.leash_armed = r.b();
     c.leash_anchor_id = r.u32v();
@@ -1205,6 +1207,7 @@ void StateIO::save(StateWriter& w, const Unit& u) {
     w.b(bar.render);
     w.b(bar.hide);
     w.f32v(u.ground_speed_);
+    w.u32v(u.standoff_order_);
     w.f32v(u.target_speed_);
     w.f32v(u.top_speed_);
     w.b(u.drove_);
@@ -1609,6 +1612,7 @@ void StateIO::load(StateReader& r, Unit& u, SimState& sim) {
     bar.render = r.b();
     bar.hide = r.b();
     u.ground_speed_ = r.f32v();
+    u.standoff_order_ = r.u32v();
     u.target_speed_ = r.f32v();
     u.top_speed_ = r.f32v();
     u.drove_ = r.b();

@@ -297,6 +297,11 @@ public:
     // Navigation
     Navigator& navigator() { return navigator_; }
     const Navigator& navigator() const { return navigator_; }
+    u32 standoff_order() const { return standoff_order_; }
+    bool deliberately_holding_route() const {
+        return standoff_order_ != 0 && !command_queue_.empty() &&
+               standoff_order_ == command_queue_.front().command_id;
+    }
     bool is_moving() const { return navigator_.is_moving(); }
 
     // Economy
@@ -1511,7 +1516,8 @@ private:
     /// `speed_cap` if set (a formation keeping its slowest unit's pace). True
     /// while the move goes on, as the last motion step left it.
     bool nav_update(f32 speed_cap = 0);
-    bool nav_step(f64 dt, const map::Terrain* terrain);
+    bool nav_step(f64 dt, SimContext& ctx);
+    bool holds_standoff(f64 dt, const SimContext& ctx) const;
     void set_course(const AirCourse& course);
     /// Moho's one CalcMove* a tick: the course its orders set, else its navigator's step.
     bool step_course(f64 dt, SimContext& ctx);
@@ -1833,6 +1839,7 @@ private:
     void update_motion_turn(lua_State* L);
     Drive drive_;
     f32 ground_speed_ = 0;
+    u32 standoff_order_ = 0; ///< The current order intentionally held in the preceding motion phase.
     f32 target_speed_ = 0;
     f32 top_speed_ = 0;
     bool drove_ = false; ///< the navigator drove it this tick

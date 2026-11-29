@@ -301,6 +301,132 @@ void Unit::set_path_goal(const Vector3& goal, const SimContext& ctx) {
                         std::max(naval_draft_, fp.min_water_depth), false);
 }
 
+bool Unit::holds_standoff(f64 dt, const SimContext& ctx) const {
+    if (!ctx.sim || !ctx.sim->standoff_enabled() || !ctx.sim->army_has_player(army()) ||
+        !is_mobile() || command_queue_.empty() || nav_speed_ <= 0) {
+        return false;
+    }
+    const UnitCommand& order = command_queue_.front();
+    const bool auto_attack = order.type == CommandType::Attack &&
+                             (order.from_guard || order.from_patrol || order.from_weapon_auto);
+    if (!auto_attack && order.type != CommandType::AggressiveMove &&
+        order.type != CommandType::Patrol) {
+        return false;
+    }
+    if (std::none_of(weapons_.begin(), weapons_.end(), [](const auto& weapon) {
+            return weapon->enabled && weapon->is_standoff_weapon();
+        })) {
+        return false;
+    }
+
+    // A stopped order keeps its real route. Look far enough along its active
+    // waypoints to brake, and let the normal coast step do the braking.
+    const auto waypoints = navigator_.remaining_waypoints();
+    if (waypoints.empty()) return false;
+    const f32 speed = std::max(std::abs(ground_speed_), nav_speed_);
+    const f32 brake = drive_.max_brake * accel_mult_;
+    const f32 stop_distance = brake > 0 ? speed * speed / (2 * brake) : 0;
+    // Keep the horizon when stopped. Otherwise decelerating clears the
+    // condition, allows another acceleration step, and can creep into range.
+    const f32 lookahead = stop_distance + speed * static_cast<f32>(dt);
+    f32 left = lookahead;
+    std::vector<Vector3> path{position()};
+    const auto append_segment = [&](const Vector3& point) {
+        const Vector3 start = path.back();
+        const f32 dx = point.x - start.x, dz = point.z - start.z;
+        const f32 length = std::sqrt(dx * dx + dz * dz);
+        if (length == 0) return;
+        if (length >= left) {
+            path.push_back({start.x + dx * left / length, start.y, start.z + dz * left / length});
+            left = 0;
+        } else {
+            path.push_back(point);
+            left -= length;
+        }
+    };
+    for (const Vector3& point : waypoints) {
+        append_segment(point);
+        if (left <= 0) break;
+    }
+    // Moho exposes only the current steering waypoint in the outer
+    // navigator. The rest of the actual path is in the army's path cells.
+    if (left > 0 && navigator_.moho_active()) {
+        const auto& moho = navigator_.moho_path();
+        const auto& cells = moho.path();
+        const auto aimed = moho.target();
+        auto it = std::find(cells.begin(), cells.end(), aimed);
+        if (it != cells.end()) {
+            for (++it; it != cells.end() && left > 0; ++it) {
+                append_segment({moho.target_x() + it->x - aimed.x, position().y,
+                                moho.target_z() + it->z - aimed.z});
+            }
+        }
+    }
+    if (path.size() < 2) return false;
+
+    // Coast brakes along actual velocity, which may still face into a
+    // weapon's reach while the next waypoint is bending away.
+    const f32 vx = velocity_.x, vz = velocity_.z;
+    const f32 velocity = std::sqrt(vx * vx + vz * vz);
+    const Vector3 coast_goal = velocity > 0
+        ? Vector3{position().x + vx * lookahead / velocity, position().y,
+                  position().z + vz * lookahead / velocity}
+        : position();
+
+    const auto& fp = footprint();
+    const f32 margin = 0.5f * std::max(fp.size_x, fp.size_z);
+    const auto blocks = [&](const Unit& enemy) {
+        if (enemy.destroyed() || enemy.is_dying() || enemy.is_being_built() ||
+            !ctx.sim->is_enemy(army(), enemy.army())) {
+            return false;
+        }
+        if (!(ctx.sim->recon_of(enemy, static_cast<u32>(army())) &
+              (SimState::kReconLOS | SimState::kReconOmni))) {
+            return false;
+        }
+
+        const Vector3& center = enemy.position();
+        const f32 start_x = position().x - center.x, start_z = position().z - center.z;
+        const f32 start_distance_sq = start_x * start_x + start_z * start_z;
+        const auto segment_distance_sq = [&](const Vector3& from, const Vector3& to) {
+            const f32 px = from.x - center.x, pz = from.z - center.z;
+            const f32 dx = to.x - from.x, dz = to.z - from.z;
+            const f32 length_sq = dx * dx + dz * dz;
+            const f32 fraction = length_sq > 0
+                ? std::clamp(-(px * dx + pz * dz) / length_sq, 0.0f, 1.0f)
+                : 0;
+            const f32 x = px + fraction * dx, z = pz + fraction * dz;
+            return x * x + z * z;
+        };
+        f32 closest_sq = segment_distance_sq(position(), coast_goal);
+        for (size_t i = 1; i < path.size(); ++i) {
+            closest_sq = std::min(closest_sq, segment_distance_sq(path[i - 1], path[i]));
+        }
+        // An order that takes the unit away must be able to escape.
+        if (closest_sq >= start_distance_sq) return false;
+
+        return std::any_of(enemy.weapons().begin(), enemy.weapons().end(), [&](const auto& gun) {
+            const f32 reach = gun->max_range + margin;
+            return gun->enabled && gun->is_standoff_weapon() && closest_sq <= reach * reach &&
+                   start_distance_sq >= gun->min_range * gun->min_range &&
+                   gun->can_pick(enemy, *this, ctx.sim, false);
+        });
+    };
+
+    // A moving threat only matters when it is the actual automatic target.
+    const Entity* target = auto_attack ? ctx.registry.find(order.target_id) : nullptr;
+    if (target && target->is_unit() && blocks(static_cast<const Unit&>(*target))) return true;
+    const f32 defense_reach = ctx.sim->standoff_defense_reach();
+    if (defense_reach <= 0) return false;
+    bool stopped = false;
+    ctx.registry.visit_units_in_radius(position().x, position().z, lookahead + defense_reach + margin,
+        [&](const Entity& entity) {
+            const auto& enemy = static_cast<const Unit&>(entity);
+            if (!stopped && &enemy != target && !enemy.is_mobile()) stopped = blocks(enemy);
+        });
+    return stopped;
+}
+
 bool Unit::ferry_fly(SimContext& ctx, const Vector3& to, bool through) {
     navigator_.set_speed_through_goal(through);
     const Vector3 heading = navigator_.goal();

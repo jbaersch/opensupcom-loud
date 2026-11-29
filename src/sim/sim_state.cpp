@@ -1521,12 +1521,13 @@ void SimState::set_game_setup(GameSetup setup) {
     // UI permission, queued callbacks and the serialized sim use one state.
     // The latest explicit option wins; missing options revoke old permission.
     set_cheats_enabled(false);
+    standoff_enabled_ = false;
     for (const auto& [key, value] : setup.options.values) {
-        if (key == "CheatsEnabled") {
-            set_cheats_enabled(
-                (value.type == GameOptionValue::Type::Boolean && value.bool_value) ||
-                (value.type == GameOptionValue::Type::String && value.string_value == "true"));
-        }
+        const bool enabled = (value.type == GameOptionValue::Type::Boolean && value.bool_value) ||
+                             (value.type == GameOptionValue::Type::String &&
+                              value.string_value == "true");
+        if (key == "CheatsEnabled") set_cheats_enabled(enabled);
+        if (key == "OpenSupComStandoff") standoff_enabled_ = enabled;
     }
     recorded_replay_.setup = std::move(setup);
     recorded_replay_.has_setup = true;
@@ -2397,6 +2398,17 @@ void SimState::tick_unit_orders() {
 
 void SimState::update_entities() {
     PROFILE_ZONE("Sim::entities");
+    if (standoff_enabled_) {
+        standoff_defense_reach_ = 0;
+        entity_registry_.for_each_unit([&](const Entity& entity) {
+            const auto& unit = static_cast<const Unit&>(entity);
+            if (unit.is_mobile() || unit.destroyed() || unit.is_dying()) return;
+            for (const auto& weapon : unit.weapons()) {
+                if (weapon->is_standoff_weapon())
+                    standoff_defense_reach_ = std::max(standoff_defense_reach_, weapon->max_range);
+            }
+        });
+    }
     SimContext ctx = sim_context();
 
     stepping_events_.clear();

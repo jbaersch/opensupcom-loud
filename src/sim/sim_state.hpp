@@ -419,6 +419,12 @@ public:
     bool cheats_enabled();
     /// Whether cheats are on, unlogged (the user session's copy of it).
     bool cheats_option() const { return cheats_enabled_; }
+    bool standoff_enabled() const { return standoff_enabled_; }
+    f32 standoff_defense_reach() const { return standoff_defense_reach_; }
+    bool army_has_player(i32 army) const {
+        const auto sources = army_sources_.find(army);
+        return sources != army_sources_.end() && !sources->second.empty();
+    }
 
     // --- The game's pause (M218f), as Moho's sim takes it ---
     /// `source` asks to pause, in a beat every peer shares: taken unless
@@ -1115,6 +1121,8 @@ private:
     std::map<i32, std::set<u32>> army_sources_;  // army -> its command sources
     u32 current_command_source_ = kEngineSource; // see current_command_source
     bool cheats_enabled_ = false;
+    bool standoff_enabled_ = false;
+    f32 standoff_defense_reach_ = 0; // derived from the world before entities step
     i32 paused_by_ = -1;               // see request_pause
     u32 pause_serial_ = 0;
     bool single_step_ = false;

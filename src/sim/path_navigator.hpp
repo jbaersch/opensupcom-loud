@@ -28,6 +28,7 @@ struct NavUnit {
     f32 y = 0;
     f32 z = 0;
     bool moved = false;                 ///< its position changed since the last tick
+    bool deliberately_held = false;     ///< movement is paused without abandoning the route
     bool immobile = false;              ///< UNITSTATE_Immobile
     bool attacking = false;             ///< UNITSTATE_Attacking
     u32 layer = 0;                      ///< its layer, as a token

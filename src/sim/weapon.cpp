@@ -460,7 +460,8 @@ void Weapon::fire_scripted(Unit& owner, EntityRegistry& registry, lua_State* L,
     ++shots_at_target;
 }
 
-bool Weapon::can_pick(const Unit& owner, const Entity& target, const SimState* sim) const {
+bool Weapon::can_pick(const Unit& owner, const Entity& target, const SimState* sim,
+                      bool check_cloak) const {
     // A weapon shoots units, or, with TargetType RULEWTT_Projectile, the
     // other side's projectiles (M206b).
     if (target.destroyed() || target.entity_id() == owner.entity_id()) return false;
@@ -469,7 +470,7 @@ bool Weapon::can_pick(const Unit& owner, const Entity& target, const SimState* s
     if (sim ? !sim->is_enemy(owner.army(), target.army()) : target.army() == owner.army())
         return false;
     if (target.is_unit()) {
-        if (!is_weapon_targetable(owner, target, sim)) return false;
+        if (check_cloak && !is_weapon_targetable(owner, target, sim)) return false;
         const auto& unit = static_cast<const Unit&>(target);
         if (fire_target_layer_caps != 0xFF &&
             !(layer_to_bit(unit.layer()) & fire_target_layer_caps))

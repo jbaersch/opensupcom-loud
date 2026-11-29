@@ -230,6 +230,10 @@ public:
     /// One of the weapons an attack order is carried out with: not a death,
     /// dummy or launch-order (ManualFire) weapon.
     bool attacks_on_order() const { return !fire_on_death && !dummy && !manual_fire; }
+    // A real weapon whose fire can threaten an automatically advancing unit.
+    bool is_standoff_weapon() const {
+        return attacks_on_order() && !targets_projectiles && max_range > 0 && damage > 0;
+    }
     /// Aim at nothing now, its script told OnLostTarget at once if it had a
     /// target (Moho's UnitWeapon::SetTarget with a cleared target).
     void drop_target(lua_State* L);
@@ -265,7 +269,8 @@ public:
     bool can_target(const Unit& owner, const Entity& target, const SimState* sim,
                     bool in_reach = true) const;
     /// can_target, wherever the target is.
-    bool can_pick(const Unit& owner, const Entity& target, const SimState* sim) const;
+    bool can_pick(const Unit& owner, const Entity& target, const SimState* sim,
+                  bool check_cloak = true) const;
     /// Moho's UnitWeapon::CanAttackTarget(holder's target, this).
     bool can_attack_target_of(const Unit& owner, const Weapon& holder,
                               const EntityRegistry& registry, const SimState* sim) const;

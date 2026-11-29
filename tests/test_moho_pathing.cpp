@@ -13,6 +13,7 @@
 #include "map/heightmap.hpp"
 #include "map/terrain.hpp"
 #include "sim/army_brain.hpp"
+#include "sim/manipulator.hpp"
 #include "sim/occupancy.hpp"
 #include "sim/path_navigator.hpp"
 #include "sim/path_tables.hpp"
@@ -21,6 +22,7 @@
 #include "sim/sim_state.hpp"
 #include "sim/unit.hpp"
 #include "sim/unit_command.hpp"
+#include "sim/weapon.hpp"
 
 extern "C" {
 #include <lua.h>
@@ -149,6 +151,64 @@ struct World {
 };
 
 } // namespace
+
+TEST_CASE("Standoff keeps a Moho route alive while it brakes and waits", "[standoff]") {
+    World world(true);
+    auto& sim = world.sim;
+    sim.add_army("ARMY_2", "ARMY_2");
+    sim.build_intel_grids();
+    sim.set_fog_of_war("none");
+    sim.set_victory_condition("sandbox");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComStandoff", true);
+    sim.set_game_setup(std::move(setup));
+
+    auto* unit = world.make("tank", 10.5f, 22.5f);
+    unit->set_guard_scan_radius(5);
+    unit->set_max_health(100000);
+    unit->set_health(100000);
+    auto gun = std::make_unique<osc::sim::Weapon>();
+    gun->max_range = 5;
+    gun->damage = 1;
+    unit->add_weapon(std::move(gun));
+
+    auto defense = std::make_unique<Unit>();
+    defense->set_army(1);
+    defense->set_immobile(true);
+    defense->set_position({61.5f, 10, 22.5f});
+    defense->set_max_health(100);
+    defense->set_health(100);
+    auto defense_gun = std::make_unique<osc::sim::Weapon>();
+    defense_gun->max_range = 20;
+    defense_gun->damage = 1;
+    defense->add_weapon(std::move(defense_gun));
+    const auto defense_id = sim.entity_registry().register_entity(std::move(defense));
+
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::AggressiveMove;
+    order.target_pos = {96.5f, 10, 22.5f};
+    order.command_id = 73;
+    unit->push_command(order, true);
+
+    f32 farthest = unit->position().x;
+    int held = 0;
+    for (int tick = 0; tick < 320; ++tick) {
+        sim.tick();
+        farthest = std::max(farthest, unit->position().x);
+        held += unit->deliberately_holding_route() ? 1 : 0;
+    }
+    CHECK(farthest > 37);
+    CHECK(farthest < 41.5f);
+    CHECK(held > 30);
+    REQUIRE_FALSE(unit->command_queue().empty());
+    CHECK(unit->command_queue().front().command_id == order.command_id);
+
+    sim.entity_registry().unregister_entity(defense_id);
+    for (int tick = 0; tick < 390 && !unit->command_queue().empty(); ++tick) sim.tick();
+    CHECK(unit->position().x > 93);
+}
 
 TEST_CASE("With Moho pathing a tank's move asks its army, follows the cells and stops in its "
           "goal cell",

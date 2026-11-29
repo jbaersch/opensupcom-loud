@@ -652,7 +652,9 @@ bool Unit::nav_update(f32 speed_cap) {
     return navigator_.busy();
 }
 
-bool Unit::nav_step(f64 dt, const map::Terrain* terrain) {
+bool Unit::nav_step(f64 dt, SimContext& ctx) {
+    const auto* terrain = ctx.terrain;
+    standoff_order_ = 0;
     navigator_.set_ended(false);
     if (!std::exchange(nav_requested_, false) || !navigator_.busy()) {
         return false;
@@ -662,6 +664,10 @@ bool Unit::nav_step(f64 dt, const map::Terrain* terrain) {
         navigator_.update_air(*this, dt, terrain);
         navigator_.set_ended(!navigator_.busy());
         return true;
+    }
+    if (holds_standoff(dt, ctx)) {
+        standoff_order_ = command_queue_.front().command_id;
+        return false;
     }
     navigator_.update(*this, nav_speed_, dt, terrain);
     navigator_.set_ended(!navigator_.busy());
@@ -684,7 +690,7 @@ void Unit::set_course(const AirCourse& course) {
 bool Unit::step_course(f64 dt, SimContext& ctx) {
     const AirCourse course = std::exchange(course_, {});
     if (course.kind == AirCourse::Kind::None) {
-        return nav_step(dt, ctx.terrain);
+        return nav_step(dt, ctx);
     }
     navigator_.set_ended(false);
     if (transport_id_ != 0 || !ctx.sim) {
@@ -735,6 +741,7 @@ void Unit::tick_weapons(SimContext& ctx) {
             UnitCommand attack;
             attack.type = CommandType::Attack;
             attack.target_id = target_id;
+            attack.from_weapon_auto = ctx.sim->standoff_enabled();
             attack.target_pos = target->position();
             ctx.sim->route_command({entity_id()}, attack, true);
         }
