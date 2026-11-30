@@ -319,6 +319,8 @@ FormationRoutePlan plan_formation_route(SimState& sim, const std::vector<Unit*>&
 
 constexpr f32 kMarchArrivalTolerance = 0.6f;
 // A member that gains no metre in this long no longer holds the march back.
+/// One member in this many (the slowest) never holds a march.
+constexpr size_t kStragglerShare = 5;
 constexpr u32 kMarchStallTicks = static_cast<u32>(5.0 / SimState::SECONDS_PER_TICK);
 constexpr u32 kContactLogInterval = static_cast<u32>(3 / SimState::SECONDS_PER_TICK);
 
@@ -673,6 +675,7 @@ void SimState::update_formation_marches() {
         u32 slowest_unit = 0;
         bool paced = false; // some member set `slowest`
         std::set<u32> assembling;
+        std::vector<std::pair<f32, u32>> lags; // seated members: how far behind their seat, id
         for (const auto& seat : seats) {
             auto [tracked, fresh] = march.member_progress.try_emplace(seat.unit->entity_id(), 0);
             if (fresh) tracked->second = march.progress + seat.along;
@@ -703,12 +706,15 @@ void SimState::update_formation_marches() {
                 stall.at = at;
                 stall.since = tick_count_;
             }
+            // The member that pins the march sits exactly `spacing` behind its
+            // head, so "behind" includes that edge (a half metre of slack).
             if (tick_count_ - stall.since >= kMarchStallTicks &&
-                progress - seat.along < march.progress - spacing) {
+                progress - seat.along <= march.progress - spacing + 0.5f) {
                 // Boxed in behind its seat: it catches up on its own.
                 assembling.insert(seat.unit->entity_id());
                 continue;
             }
+            lags.emplace_back(progress - seat.along, seat.unit->entity_id());
             if (progress - seat.along < slowest) slowest_unit = seat.unit->entity_id();
             slowest = std::min(slowest, progress - seat.along);
             slowest_seated = std::min(slowest_seated, progress - seat.along);
@@ -718,14 +724,22 @@ void SimState::update_formation_marches() {
         // blocked neighbour) must not hold the rest at the start line for
         // good: once most of the group is on the route it marches, and they
         // catch up at their own speed.
+        // So must the slowest fifth of those on the route: in a dense start
+        // they jam one another, and holding the march for the worst of them
+        // keeps everyone standing. A group under five keeps every member.
+        std::sort(lags.begin(), lags.end());
+        const size_t stragglers = lags.size() / kStragglerShare;
+        for (size_t i = 0; i < stragglers; ++i) assembling.insert(lags[i].second);
+        if (stragglers) slowest_seated = lags.size() > stragglers ? lags[stragglers].first
+                                                                   : route.length();
         const bool underway = !assembling.empty() && assembling.size() * 2 <= seats.size();
         if (underway) slowest = slowest_seated;
         if ((tick_count_ + members.front()->command_queue().front().command_id) % 50 == 0) {
             spdlog::debug("Formation pace tick={} order={} progress={:.1f} of {:.1f} slowest_unit={} "
-                          "slowest={:.1f} assembling={} members={}",
+                          "slowest={:.1f} assembling={} stragglers={} members={}",
                           tick_count_, members.front()->command_queue().front().command_id,
                           march.progress, route.length(), slowest_unit, slowest, assembling.size(),
-                          members.size());
+                          stragglers, members.size());
         }
         const bool holding = std::any_of(members.begin(), members.end(), [](const Unit* member) {
             return member->deliberately_holding_route() || member->taking_cover();
@@ -932,10 +946,18 @@ bool SimState::avoid_formation_contact(Unit& unit, const Vector3& from, const Ve
     const f32 speed = drive && drive->pace > 0 ? std::min(drive->pace, unit.effective_speed())
                                                : unit.effective_speed();
     if (speed <= 0) return true;
+    // A formation member parked on its seat gives way as an idle unit does:
+    // in a dense start the parked ones would otherwise wall in the movers.
+    const auto* blocker_drive = formation_drive(blocker->entity_id());
+    const bool parked = blocker_drive && blocker_drive->waiting && !blocker_drive->arrived &&
+                        !blocker->command_queue().empty() &&
+                        blocker_drive->command == blocker->command_queue().front().command_id;
     const bool can_yield = !unit.command_queue().empty() &&
                            unit.army() == blocker->army() && !blocker->immobile() &&
-                           blocker->effective_speed() > 0 && blocker->command_queue().empty() &&
-                           !blocker->navigator().busy() && !blocker->has_unit_state("Attacking") &&
+                           blocker->effective_speed() > 0 &&
+                           (parked || (blocker->command_queue().empty() &&
+                                       !blocker->navigator().busy())) &&
+                           !blocker->has_unit_state("Attacking") &&
                            std::none_of(blocker->weapons().begin(), blocker->weapons().end(),
                                         [](const auto& weapon) { return weapon->has_target(); });
     f32 bypass_time = std::numeric_limits<f32>::infinity();

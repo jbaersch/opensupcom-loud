@@ -486,7 +486,12 @@ bool Unit::approach_update(SimContext& ctx) {
 bool Unit::tick_orders(f64 dt, SimContext& ctx, f32 econ_eff) {
     if (ctx.sim && ctx.sim->combat_reactions_enabled() && tick_combat_reaction(ctx)) return true;
     if (formation_yield_for_ != 0) {
-        const bool free = command_queue_.empty() && !immobile_ && parent_entity_id() == 0;
+        // Idle, or a formation member parked on its seat (avoid_formation_contact).
+        const auto* drive = ctx.sim ? ctx.sim->formation_drive(entity_id()) : nullptr;
+        const bool parked = drive && drive->waiting && !drive->arrived &&
+                            !command_queue_.empty() &&
+                            drive->command == command_queue_.front().command_id;
+        const bool free = (command_queue_.empty() || parked) && !immobile_ && parent_entity_id() == 0;
         const auto* entity = ctx.registry.find(formation_yield_for_);
         const auto* requester = entity && entity->is_unit() && !entity->destroyed()
                               ? static_cast<const Unit*>(entity) : nullptr;
