@@ -1,10 +1,10 @@
 -- One of every ground and air unit beside the first army's start, in rows by
--- blueprint id, and a great deal of resources for both armies.
+-- blueprint id, and full stores of resources for both armies, refilled every few seconds.
 local ScenarioUtils = import('/lua/sim/ScenarioUtilities.lua')
 
 local COLUMNS = 16
 local SPACING = 4
-local RESOURCES = 1000000
+local TOP_UP_SECONDS = 5
 
 function OnPopulate()
     ScenarioUtils.InitializeArmies()
@@ -27,9 +27,17 @@ function OnStart(self)
         end
     end
     LOG(string.format('OpenSupCom proving ground: %d of %d units placed beside %s', placed, table.getn(ids), army))
-    for _, name in {'ARMY_1', 'ARMY_2'} do
-        local brain = GetArmyBrain(name)
-        brain:GiveResource('MASS', RESOURCES)
-        brain:GiveResource('ENERGY', RESOURCES)
+    ForkThread(KeepStoresFull)
+end
+
+-- GiveResource only fills storage, so refill it as the armies spend.
+function KeepStoresFull()
+    while true do
+        for _, name in {'ARMY_1', 'ARMY_2'} do
+            local brain = GetArmyBrain(name)
+            brain:GiveResource('MASS', 1000000)
+            brain:GiveResource('ENERGY', 1000000)
+        end
+        WaitSeconds(TOP_UP_SECONDS) -- timer: pace
     end
 end
