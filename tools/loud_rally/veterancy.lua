@@ -10,7 +10,8 @@ local function Percent(value)
     return math.floor(value * 100 + 0.5)
 end
 
-if BuffBlueprint then
+-- The UI state loads this file too, for the panel, and has no buff globals.
+if rawget(_G, 'BuffBlueprint') then
     for level = 1, 5 do
         -- LOUD's own health buff grows 4% a level: the same buff, a bigger step.
         Buffs['VeterancyHealth' .. level].Affects.MaxHealth.Mult = 1 + HEALTH * level
