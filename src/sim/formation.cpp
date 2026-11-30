@@ -655,6 +655,7 @@ void SimState::update_formation_marches() {
         if (march.column) column_seats(seats, spacing);
 
         f32 slowest = route.length();
+        f32 slowest_seated = route.length(); // the same, over the members on the route
         u32 slowest_unit = 0;
         std::set<u32> assembling;
         for (const auto& seat : seats) {
@@ -683,7 +684,14 @@ void SimState::update_formation_marches() {
             tracked->second = progress;
             if (progress - seat.along < slowest) slowest_unit = seat.unit->entity_id();
             slowest = std::min(slowest, progress - seat.along);
+            slowest_seated = std::min(slowest_seated, progress - seat.along);
         }
+        // Members still off the route (boxed in at the start, or behind a
+        // blocked neighbour) must not hold the rest at the start line for
+        // good: once most of the group is on the route it marches, and they
+        // catch up at their own speed.
+        const bool underway = !assembling.empty() && assembling.size() * 2 <= seats.size();
+        if (underway) slowest = slowest_seated;
         if ((tick_count_ + members.front()->command_queue().front().command_id) % 50 == 0) {
             spdlog::debug("Formation pace tick={} order={} progress={:.1f} of {:.1f} slowest_unit={} "
                           "slowest={:.1f} assembling={} members={}",
@@ -788,7 +796,7 @@ void SimState::update_formation_marches() {
             auto& drive = role_drives_.at(seat.unit->entity_id());
             drive.target = target;
             if (terrain_) drive.target.y = terrain_->get_surface_height(target.x, target.z);
-            drive.pace = pace;
+            drive.pace = underway && assembling.contains(seat.unit->entity_id()) ? 0 : pace;
             // A member already ahead can brake in its current slot.
             const f32 error = flat_distance(seat.unit->position(), target);
             drive.turning = !finishing && corner < route.length() && target_progress == corner;
