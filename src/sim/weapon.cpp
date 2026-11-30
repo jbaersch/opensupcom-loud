@@ -566,6 +566,12 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
                           queue.front().command_id, static_cast<int>(head),
                           static_cast<int>(owner.navigator().status()), target_entity_id);
         }
+        // Moving, it holds no target: one kept from before (answering fire, or
+        // deployed) would leave it deployed and its group's march stood still.
+        if (target_entity_id != 0) {
+            set_target_entity(0);
+            automatic_target = false;
+        }
         return;
     }
     // Moho's CAcquireTargetTask checks these before the attacker's desired target.

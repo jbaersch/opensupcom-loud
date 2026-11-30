@@ -302,3 +302,20 @@ TEST_CASE("Weapon acquisition filters enemies with the existing directed and nul
     s.weapon->update(*s.owner, s.registry, nullptr, diplomacy);
     CHECK(s.weapon->target_entity_id == expected);
 }
+
+TEST_CASE("A weapon that unpacks to fire drops its target while its unit has a move order",
+          "[weapon][target-recheck]") {
+    RecheckScene s;
+    auto& enemy = s.unit(1, 64, 90);
+    s.owner->set_need_unpack(true);
+    s.update();
+    REQUIRE(s.weapon->target_entity_id == enemy.entity_id());
+    osc::sim::UnitCommand move;
+    move.type = osc::sim::CommandType::Move;
+    move.target_pos = {64, 10, 20};
+    s.owner->push_command(move, true);
+    s.update();
+    CHECK(s.weapon->target_entity_id == 0);
+    for (int i = 0; i < 10; ++i) s.update();
+    CHECK(s.weapon->target_entity_id == 0);
+}
