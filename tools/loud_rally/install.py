@@ -163,6 +163,17 @@ UNITVIEW_INSERT_BEFORE = {
 """,
 }
 
+# LOUD 8.25, /lua/loudutilities.lua. The air ratio gates which bomber
+# platoons the AI forms; its value goes to the log, once per recalculation.
+UTILITIES_SHA256 = "763081c66ab53c4c99979ff1d1dc066bc7e45224d3a1e077bb3f42b04dd1479a"
+UTILITIES_INSERT_BEFORE = {
+    5580: """
+            LOG(string.format('OpenSupCom LOUD air: %s tick %d air ratio %.2f bias %.2f',
+                aiBrain.Nickname, GetGameTick(), aiBrain.AirRatio, aiBrain.AirBias))
+
+""",
+}
+
 
 def insert_lines(source: bytes, sha256: str, inserts: dict[int, str], name: str) -> bytes:
     if hashlib.sha256(source).hexdigest() != sha256:
@@ -216,6 +227,8 @@ def main() -> None:
         platoon = patch_land_force(archive.read("lua/platoon.lua"))
         builders = patch_land_builders(
             archive.read("lua/AI/AIBuilders/Loud_AI_Factory_Land_Builders.lua"))
+        utilities = insert_lines(archive.read("lua/loudutilities.lua"), UTILITIES_SHA256,
+                                 UTILITIES_INSERT_BEFORE, "lua/loudutilities.lua")
         buffs, unit, unitview = patch_veterancy(
             archive.read("lua/sim/buffdefinitions.lua"), archive.read("lua/sim/Unit.lua"),
             archive.read("lua/ui/game/unitview.lua"))
@@ -223,6 +236,7 @@ def main() -> None:
     layer = output / "overlay/lua"
     write_file(layer / "platoon.lua", platoon)
     write_file(layer / "AI/AIBuilders/Loud_AI_Factory_Land_Builders.lua", builders)
+    write_file(layer / "loudutilities.lua", utilities)
     write_file(layer / "sim/buffdefinitions.lua", buffs)
     write_file(layer / "sim/Unit.lua", unit)
     write_file(layer / "ui/game/unitview.lua", unitview)
