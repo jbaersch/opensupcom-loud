@@ -1496,6 +1496,7 @@ SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitComma
             f32 pace = 0;
             Vector3 center{};
             size_t center_count = 0;
+            f32 air_pace = 0;
             for (const auto& slot : slots) {
                 const auto* u = static_cast<const Unit*>(entity_registry_.find(slot.unit_id));
                 if (!u) continue;
@@ -1504,9 +1505,16 @@ SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitComma
                     center.z += u->position().z;
                     ++center_count;
                 }
-                if ((u->is_air_unit() && !roles) || u->effective_speed() <= 0) continue;
+                if (u->effective_speed() <= 0) continue;
+                if (u->is_air_unit()) {
+                    air_pace = air_pace > 0 ? std::min(air_pace, u->effective_speed())
+                                            : u->effective_speed();
+                    continue;
+                }
                 pace = pace > 0 ? std::min(pace, u->effective_speed()) : u->effective_speed();
             }
+            // Aircraft only set the pace of a group with no surface unit in it.
+            if (pace <= 0) pace = air_pace;
             f32 heading = command.facing;
             if (roles && !command.has_facing && center_count > 0) {
                 const auto count = static_cast<f32>(center_count);

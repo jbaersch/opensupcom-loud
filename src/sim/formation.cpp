@@ -655,6 +655,7 @@ void SimState::update_formation_marches() {
         if (march.column) column_seats(seats, spacing);
 
         f32 slowest = route.length();
+        u32 slowest_unit = 0;
         std::set<u32> assembling;
         for (const auto& seat : seats) {
             auto [tracked, fresh] = march.member_progress.try_emplace(seat.unit->entity_id(), 0);
@@ -664,6 +665,7 @@ void SimState::update_formation_marches() {
                 : route.progress(at, tracked->second, spacing + std::abs(seat.across));
             if (!observed) {
                 assembling.insert(seat.unit->entity_id());
+                if (march.progress - spacing < slowest) slowest_unit = seat.unit->entity_id();
                 slowest = std::min(slowest, march.progress - spacing);
                 continue;
             }
@@ -679,7 +681,15 @@ void SimState::update_formation_marches() {
                 }
             }
             tracked->second = progress;
+            if (progress - seat.along < slowest) slowest_unit = seat.unit->entity_id();
             slowest = std::min(slowest, progress - seat.along);
+        }
+        if ((tick_count_ + members.front()->command_queue().front().command_id) % 50 == 0) {
+            spdlog::debug("Formation pace tick={} order={} progress={:.1f} of {:.1f} slowest_unit={} "
+                          "slowest={:.1f} assembling={} members={}",
+                          tick_count_, members.front()->command_queue().front().command_id,
+                          march.progress, route.length(), slowest_unit, slowest, assembling.size(),
+                          members.size());
         }
         const bool holding = std::any_of(members.begin(), members.end(), [](const Unit* member) {
             return member->deliberately_holding_route() || member->taking_cover();
