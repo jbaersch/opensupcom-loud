@@ -143,6 +143,7 @@ public:
 
     // Runtime state
     u32 target_entity_id = 0;   // 0 = no target
+    bool automatic_target = false; ///< a stationary weapon's own acquisition
     /// Which of its target unit's target points it aims at (Moho's
     /// CAiTarget::targetPoint; -1: the unit's centre), and the target it
     /// was picked for: see current_aim_spot and pick_aim_spot.
@@ -199,6 +200,7 @@ public:
             ground_target.y != at.y || ground_target.z != at.z)
             shots_at_target = 0;
         target_entity_id = 0;
+        automatic_target = false;
         has_ground_target = true;
         ground_target = at;
         ground_from_order = false;
@@ -207,6 +209,7 @@ public:
     void set_target_entity(u32 id) {
         if (id != target_entity_id || has_ground_target) shots_at_target = 0;
         target_entity_id = id;
+        automatic_target = false;
         has_ground_target = false;
         ground_from_order = false;
     }

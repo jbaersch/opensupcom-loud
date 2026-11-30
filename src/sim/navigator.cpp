@@ -518,11 +518,12 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
              inside_obstacle());
         if (!reached && !crossed) break;
         if (checked_detour && sim_->avoid_formation_contact(unit, pos, next)) {
-            if (reached && ++stalled_ >= CROWD_TICKS) {
-                wait_for_new_path(unit.orientation());
-                return true;
-            }
-            break;
+            if (!reached) break;
+            // The detour point is already reached. Turning back toward it
+            // would reset the stall on every small drive step.
+            if (++stalled_ >= CROWD_TICKS) wait_for_new_path(unit.orientation());
+            else unit.note_drive(0, 0, max_speed, Unit::MotionTurn::Straight);
+            return true;
         }
         // Being near a corner is not enough when the unit's actual
         // position cannot see the next leg. Keep the corner until driving
@@ -538,6 +539,7 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
             }
             break;
         }
+        if (checked_detour) stalled_ = 0;
         ++waypoint_index_;
     }
     // Past its sidestep point, it looks again as it goes on (M203c).

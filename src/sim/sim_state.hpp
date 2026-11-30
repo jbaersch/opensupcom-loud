@@ -23,6 +23,7 @@
 #include <set>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -429,6 +430,8 @@ public:
         return it == role_drives_.end() ? nullptr : &it->second;
     }
     bool avoids_unit_contact(const Unit& unit) const;
+    bool formation_position_occupied(const Unit& unit, const Vector3& at,
+                                     std::span<Unit* const> ignored = {}) const;
     void replan_formation_route(const Unit& member);
     bool avoid_formation_contact(Unit& unit, const Vector3& from, const Vector3& to);
     u32 formation_threat_for(const Unit& unit, const Weapon& weapon) const;

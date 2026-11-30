@@ -14,9 +14,11 @@
 #include "sim/formation.hpp"
 #include "sim/sim_state.hpp"
 #include "sim/work_range.hpp"
+#include "map/pathfinder.hpp"
 #include "map/terrain.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -1070,20 +1072,57 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
         }
         const f32 half_x = cmd.site_skirt_x * 0.5f;
         const f32 half_z = cmd.site_skirt_z * 0.5f;
-        const auto reachable = [&] {
-            const f32 skirt = std::max(cmd.site_skirt_x, cmd.site_skirt_z);
-            const f32 room = footprint_extent(*this) * 0.5f;
-            const bool on_site = std::abs(position().x - cmd.target_pos.x) <= half_x + room &&
-                                 std::abs(position().z - cmd.target_pos.z) <= half_z + room;
-            return !on_site && work_gap(*this, cmd.target_pos, skirt) <= max_build_distance_;
+        const f32 skirt = std::max(cmd.site_skirt_x, cmd.site_skirt_z);
+        const f32 room = footprint_extent(*this) * 0.5f;
+        const auto off_site = [&](const Vector3& at) {
+            return std::abs(at.x - cmd.target_pos.x) > half_x + room ||
+                   std::abs(at.z - cmd.target_pos.z) > half_z + room;
         };
-        if (!cmd.approached && !reachable()) {
-            if (effective_speed() <= 0) {
+        const bool in_range = work_gap(*this, cmd.target_pos, skirt) <= max_build_distance_;
+        const bool can_work_here = in_range && off_site(position());
+        const bool retrying = navigator_.status() == Navigator::Status::WaitingForPath;
+        if (!can_work_here && (!cmd.approached || retrying)) {
+            if (!cmd.approached && effective_speed() <= 0) {
                 command_queue_.pop_front();
                 return OrderStep::Next;
             }
+            if (waits_out_task(cmd)) return OrderStep::Hold;
+            Vector3 goal = cmd.approached ? navigator_.goal()
+                                          : approach_point(*this, cmd.target_pos, half_x + 1, half_z + 1);
+            bool new_goal = !cmd.approached;
+            if (ctx.sim && ctx.pathfinder && ctx.sim->avoids_unit_contact(*this) &&
+                ctx.sim->formation_position_occupied(*this, goal)) {
+                const auto site = cmd.target_pos;
+                const auto from = position();
+                const std::array<Vector3, 8> directions{{
+                    {-1, 0, 0}, {0, 0, -1}, {1, 0, 0}, {0, 0, 1},
+                    {-1, 0, -1}, {1, 0, -1}, {1, 0, 1}, {-1, 0, 1},
+                }};
+                f32 best_dist2 = std::numeric_limits<f32>::infinity();
+                for (const auto& direction : directions) {
+                    const Vector3 side{site.x + direction.x, site.y, site.z + direction.z};
+                    const auto at = approach_point(*this, side, site, half_x + 1, half_z + 1);
+                    const f32 dx = at.x - from.x, dz = at.z - from.z;
+                    const f32 dist2 = dx * dx + dz * dz;
+                    if (dist2 >= best_dist2 || !off_site(at) ||
+                        work_gap(*this, at, site, skirt) > max_build_distance_ ||
+                        !formation_segment_clear(*ctx.sim, *this, at, at) ||
+                        ctx.sim->formation_position_occupied(*this, at) ||
+                        !ctx.pathfinder->reachable(from.x, from.z, at.x, at.z, layer_, naval_draft_,
+                                                   is_amphibious() || is_hover())) continue;
+                    best_dist2 = dist2;
+                    goal = at;
+                }
+                if (std::isinf(best_dist2)) {
+                    navigator_.abort_move();
+                    cmd.approached = false;
+                    cmd.task_wait = kTaskRetryTicks;
+                    return OrderStep::Hold;
+                }
+                new_goal = true;
+            }
             cmd.approached = true;
-            set_path_goal(approach_point(*this, cmd.target_pos, half_x + 1, half_z + 1), ctx);
+            if (new_goal) set_path_goal(goal, ctx);
         }
         // The task's first tick checks the site and sends the builder; it
         // aims from the next (Moho's TASKSTATE_Preparing returns 1).
@@ -1091,14 +1130,14 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
             cmd.prepared = true;
             return OrderStep::Hold;
         }
-        if (cmd.approached && approach_update(ctx)) {
+        // Another builder may occupy the approach point. A valid work position
+        // can start or join the build without finishing that walk.
+        if (cmd.approached && !can_work_here && approach_update(ctx)) {
             return OrderStep::Hold;
         }
         // After the walk only range decides: the pathfinder may have moved
         // its goal onto the site
-        const f32 skirt = std::max(cmd.site_skirt_x, cmd.site_skirt_z);
-        const bool in_range = work_gap(*this, cmd.target_pos, skirt) <= max_build_distance_;
-        if (!reachable() && !(cmd.approached && in_range)) {
+        if (!can_work_here && !(cmd.approached && in_range)) {
             command_queue_.pop_front();
             return OrderStep::Next;
         }

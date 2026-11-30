@@ -515,7 +515,8 @@ void mix_navigation(Fnv& navigation, const Unit& u, bool moho_pathing, bool comb
 /// may change, and its aim spot.
 void mix_weapon(Fnv& weapons, const Weapon& w) {
     weapons.mix(w.target_entity_id);
-    weapons.mix((w.has_ground_target ? 1u : 0u) | (w.enabled ? 2u : 0u));
+    weapons.mix((w.has_ground_target ? 1u : 0u) | (w.enabled ? 2u : 0u) |
+                (w.automatic_target ? 4u : 0u));
     if (w.has_ground_target) mix_vec(weapons, w.ground_target);
     weapons.mix(w.fire_clock);
     // When it next looks for a target.

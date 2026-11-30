@@ -304,6 +304,13 @@ bool same_contact_layer(const Unit& a, const Unit& b) {
     return (a.layer() == "Sub") == (b.layer() == "Sub");
 }
 
+bool blocks_contact(const Unit& mover, const Unit& other) {
+    return &other != &mover && !other.destroyed() && !other.is_dying() &&
+           !other.is_air_unit() && other.max_speed() > 0 && !other.is_being_built() &&
+           other.transport_id() == 0 && other.parent_entity_id() == 0 &&
+           same_contact_layer(mover, other) && other.separation_radius() > 0;
+}
+
 FormationMarchKey march_id(const Unit& member, const UnitCommand& order) {
     const u64 army = static_cast<u32>(member.army());
     const u64 water = member.is_naval() ? 1 : 0;
@@ -631,20 +638,7 @@ void SimState::update_formation_marches() {
                     flat_distance(at, final_slots[i]) <
                         seat.unit->separation_radius() + other->separation_radius()) return false;
             }
-            bool occupied = false;
-            const f32 radius = seat.unit->separation_radius();
-            entity_registry_.visit_units_in_radius(at.x, at.z, radius + formation_sweep_reach_,
-                [&](const Entity& entity) {
-                    const auto& other = static_cast<const Unit&>(entity);
-                    if (occupied || other.destroyed() || other.is_dying() || other.is_air_unit() ||
-                        other.max_speed() <= 0 || other.is_being_built() ||
-                        other.parent_entity_id() != 0 || other.transport_id() != 0 ||
-                        !same_contact_layer(*seat.unit, other) ||
-                        std::find(members.begin(), members.end(), &other) != members.end()) return;
-                    occupied = other.separation_radius() > 0 &&
-                        flat_distance(at, other.position()) < radius + other.separation_radius();
-                });
-            if (occupied) return false;
+            if (formation_position_occupied(*seat.unit, at, members)) return false;
             final_slots.push_back(at);
             return true;
         };
@@ -742,6 +736,20 @@ bool SimState::avoids_unit_contact(const Unit& unit) const {
             (unit.is_mobile() && !unit.is_air_unit() && army_has_player(unit.army())));
 }
 
+bool SimState::formation_position_occupied(const Unit& unit, const Vector3& at,
+                                           std::span<Unit* const> ignored) const {
+    bool occupied = false;
+    const f32 radius = unit.separation_radius();
+    entity_registry_.visit_units_in_radius(at.x, at.z, radius + formation_sweep_reach_,
+        [&](const Entity& entity) {
+            const auto& other = static_cast<const Unit&>(entity);
+            if (occupied || !blocks_contact(unit, other) ||
+                std::find(ignored.begin(), ignored.end(), &other) != ignored.end()) return;
+            occupied = flat_distance(at, other.position()) < radius + other.separation_radius();
+        });
+    return occupied;
+}
+
 bool SimState::avoid_formation_contact(Unit& unit, const Vector3& from, const Vector3& to) {
     if (!role_formations_enabled_ || !unit.is_mobile() || unit.is_air_unit() ||
         unit.parent_entity_id() != 0 || flat_distance(from, to) == 0) return false;
@@ -755,11 +763,7 @@ bool SimState::avoid_formation_contact(Unit& unit, const Vector3& from, const Ve
                  std::min(start.x, finish.x) - margin, std::min(start.z, finish.z) - margin,
                  std::max(start.x, finish.x) + margin, std::max(start.z, finish.z) + margin)) {
             auto& other = static_cast<Unit&>(*entity);
-            if (&other == &mover || other.destroyed() || other.is_dying() ||
-                other.max_speed() <= 0 || other.is_air_unit() || other.is_being_built() ||
-                other.transport_id() != 0 || other.parent_entity_id() != 0 ||
-                !same_contact_layer(other, mover) ||
-                other.separation_radius() <= 0) continue;
+            if (!blocks_contact(mover, other)) continue;
             if (!include_all && !avoids_unit_contact(other)) continue;
             if (contact_during_step(other, start, finish, radius + other.separation_radius()))
                 return &other;

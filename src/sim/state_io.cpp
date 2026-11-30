@@ -26,7 +26,7 @@ namespace osc::sim {
 namespace {
 
 constexpr char kMagic[8] = {'O', 'S', 'C', 'S', 'I', 'M', '0', '1'};
-constexpr u32 kVersion = 84; // 2: entities' wanted loops (M216b); 3: emitter overrides (M214d);
+constexpr u32 kVersion = 85; // Weapon target origin uses the spare bits of its target flag byte.
                              // 4: jammers' fake blips (M215e); 5: intel handles (M215g);
                              // 6: weapons' lead physics;
                              // 7: unit cap costs, the army's cap exemption, build cap waits;
@@ -842,7 +842,8 @@ std::string load_sim_state(SimState& sim, const std::vector<u8>& bytes) {
     char magic[sizeof kMagic] = {};
     r.raw(magic, sizeof magic);
     if (!r.ok() || std::memcmp(magic, kMagic, sizeof kMagic) != 0) return "not a sim snapshot";
-    if (r.u32v() != kVersion) return "a sim snapshot of another version";
+    const u32 version = r.u32v();
+    if (version != kVersion && version != 84) return "a sim snapshot of another version";
     StateIO::load(r, sim);
     r.tag("END.");
     if (r.ok() && !r.at_end()) r.fail("bytes after the snapshot");

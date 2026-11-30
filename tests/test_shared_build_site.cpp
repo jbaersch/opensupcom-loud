@@ -136,6 +136,28 @@ struct SharedBuildWorld {
 
 } // namespace
 
+TEST_CASE("An approaching builder joins a site as soon as it can work from its position",
+          "[build][shared-site]") {
+    SharedBuildWorld world;
+    auto* first = world.builder(10, 14);
+    auto* helper = world.builder(20, 8);
+    helper->set_max_speed(2);
+    helper->set_max_build_distance(3);
+    world.build({first, helper});
+    world.tick(4);
+    REQUIRE(first->build_target_id() != 0);
+    REQUIRE(helper->navigator().busy());
+    CHECK(helper->build_target_id() == 0);
+
+    // It reaches working range before reaching the approach point.
+    helper->set_position({15, 0, 20});
+    helper->place_now();
+    world.tick();
+    CHECK(helper->build_target_id() == first->build_target_id());
+    CHECK_FALSE(helper->navigator().busy());
+    CHECK(world.sites().size() == 1);
+}
+
 TEST_CASE("A group mobile build shares one site and sums work and resource requests",
           "[build][shared-site]") {
     bool spatial_grid = false;

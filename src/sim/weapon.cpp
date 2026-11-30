@@ -610,13 +610,19 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
     if (target_entity_id != 0) {
         const Entity* target = registry.find(target_entity_id);
         const bool in_reach = !(flier && target_entity_id == ordered);
-        if (!target || !can_target(owner, *target, sim, in_reach)) target_entity_id = 0;
+        if (!target || !can_target(owner, *target, sim, in_reach)) {
+            target_entity_id = 0;
+            automatic_target = false;
+        }
     }
 
     // An attack order's target comes first, for every weapon that can hit
     // it, whatever the priorities say.
     if (ordered != 0) {
-        if (ordered == target_entity_id) return;
+        if (ordered == target_entity_id) {
+            automatic_target = false;
+            return;
+        }
         const Entity* target = registry.find(ordered);
         if (target && can_target(owner, *target, sim, !flier)) {
             set_target_entity(ordered);
@@ -636,10 +642,15 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
         return;
     }
     target_check_clock = target_check_period > 0 ? target_check_period - 1 : 0;
+    const Entity* held = target_entity_id ? registry.find(target_entity_id) : nullptr;
+    const bool stationary_acquisition = !owner.is_mobile() && !targets_projectiles && ordered == 0;
+    const bool prefer_firing = stationary_acquisition && (!held || automatic_target);
+    const bool held_in_range = held && in_firing_range(owner, *held);
+    const bool promote = held && prefer_firing && !held_in_range;
     int current_priority = -1;
-    if (target_entity_id != 0) {
-        if (!always_recheck_target) return;
-        current_priority = priority_of(*registry.find(target_entity_id));
+    if (held) {
+        if (!always_recheck_target && !promote) return;
+        current_priority = priority_of(*held);
     }
 
     // Best: the earliest priority, then the nearest, then the lowest id
@@ -647,6 +658,7 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
     u32 best_id = 0;
     int best_priority = 0;
     bool best_in_arc = false;
+    bool best_in_range = false;
     f32 best_dist2 = 0;
     const f32 reach = max_range * std::max(1.0f, tracking_radius);
     static const CategoryName kBenign{"BENIGN"};
@@ -669,14 +681,16 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
         // slaved weapon's; Moho's FindBestEnemy penalises NoSolution).
         const bool in_arc = in_heading_arc(owner, e->position());
         const bool better_arc = in_arc && !best_in_arc;
-        if (best_id == 0 || priority < best_priority ||
-            (priority == best_priority &&
-             (better_arc || (in_arc == best_in_arc &&
-                             (dist2 < best_dist2 ||
-                              (!targets_projectiles && dist2 == best_dist2 && id < best_id)))))) {
+        const bool in_range = prefer_firing && in_firing_range(owner, *e);
+        const bool closer = dist2 < best_dist2 ||
+                            (!targets_projectiles && dist2 == best_dist2 && id < best_id);
+        const bool better_priority = priority < best_priority ||
+            (priority == best_priority && (better_arc || (in_arc == best_in_arc && closer)));
+        if (best_id == 0 || (in_range != best_in_range ? in_range : better_priority)) {
             best_id = id;
             best_priority = priority;
             best_in_arc = in_arc;
+            best_in_range = in_range;
             best_dist2 = dist2;
         }
     };
@@ -696,10 +710,13 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
                     consider(candidate);
             });
     }
-    // A recheck changes target only for a better priority.
-    if (current_priority >= 0 && (best_id == 0 || best_priority >= current_priority)) return;
     if (best_id == 0) return;
+    if (promote && !best_in_range) return;
+    if (held && prefer_firing && held_in_range && !best_in_range) return;
+    // Within the same range band, a recheck still requires a higher priority.
+    if (current_priority >= 0 && !promote && best_priority >= current_priority) return;
     target_entity_id = best_id;
+    automatic_target = stationary_acquisition;
     // An idle aircraft's weapon with AutoInitiateAttackCommand makes the pick
     // its unit's attack order (Moho's CAcquireTargetTask, CheckAutoInitiate).
     if (auto_initiate_attack_command && owner.is_mobile() && owner.auto_initiate_allowed(registry))
@@ -855,6 +872,7 @@ bool Weapon::try_fire(Unit& owner, EntityRegistry& registry, lua_State* L, const
          (fire_target_layer_caps != 0xFF && target->is_unit() &&
           !(layer_to_bit(static_cast<Unit*>(target)->layer()) & fire_target_layer_caps)))) {
         target_entity_id = 0;
+        automatic_target = false;
         return false;
     }
     if (!target && !has_ground_target) return false;
