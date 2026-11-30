@@ -35,6 +35,11 @@ INSERT_BEFORE = {
     9083: """
             rallyEnemy, rallyScore, attackFromRally = false, -1, false
 """,
+    9133: """
+                    if rally then
+                        platPos = GetPlatoonPosition(self) or platPos
+                    end
+""",
     9225: """
                     if rally and value > rallyScore
                         and not Behaviors.LocationInWaterCheck(targetLocation) then
@@ -46,7 +51,7 @@ INSERT_BEFORE = {
                 if targettype == 'HiPri' then
                     targetLocation = LOUDCOPY(target.Position)
                     targetclass = target.Type
-                    if rallyState.at then
+                    if rallyState.at or rallyState.expires then
                         local threat = CalculatePlatoonThreat(self, 'Surface', ALLUNITS)
                         if rally.Ready(self, aiBrain, platPos, threat, rallyState) then
                             attackFromRally = rallyState.move
@@ -73,11 +78,21 @@ INSERT_BEFORE = {
                     continue
                 end
 """,
+    9347: """
+                if attackFromRally and not rally.CanDepart(self, rallyState) then
+                    continue
+                end
+""",
     9369: """
                 if rally and usedTransports then
                     rallyState = rally.Start(self)
                     notargetcount = 0
                 end
+""",
+    9387: """
+                        if attackFromRally and not rally.CanDepart(self, rallyState) then
+                            continue
+                        end
 """,
     9391: """
                         if rally then

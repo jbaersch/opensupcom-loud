@@ -1664,7 +1664,11 @@ OrderStep Unit::order_repair(UnitCommand& cmd, f64 dt, SimContext& ctx, f32 econ
                                              runit.skirt_size_z() * 0.5f + 1),
                               ctx);
             }
-            if (cmd.approached && approach_update(ctx)) {
+            const bool leave_patrol_approach = patrol_work && (gap <= max_build_distance_ ||
+                (cmd.approached && ctx.sim->avoids_unit_contact(*this) &&
+                 (ctx.sim->tick_count() + entity_id()) % kTaskRetryTicks == 0 &&
+                 ctx.sim->formation_position_occupied(*this, navigator_.goal())));
+            if (cmd.approached && !leave_patrol_approach && approach_update(ctx)) {
                 return OrderStep::Hold;
             }
             if (gap > max_build_distance_) {

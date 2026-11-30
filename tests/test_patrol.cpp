@@ -530,6 +530,32 @@ TEST_CASE("Local patrol work repairs or finishes a funded structure and resumes 
         CHECK(worker->position().z > 11);
         return;
     }
+    SECTION("Resumes patrol when a worker occupies the planned repair stance") {
+        setup.options.set_bool("OpenSupComRoleFormations", true);
+        sim.set_game_setup(setup);
+        set_land_footprint(*worker);
+        worker->set_layer("Land");
+        worker->set_max_build_distance(2);
+        worker->set_guard_scan_radius(25);
+        worker->set_collision_shape({.type = osc::sim::CollisionShapeType::SPHERE, .sx = 0.5f});
+        worker->push_command(patrol(10, 50, 1), true);
+        target->set_position({25, 0, 12});
+        target->place_now();
+        for (int tick = 0; tick < 12 && !worker->navigator().busy(); ++tick) sim.tick();
+        REQUIRE(worker->command_queue().front().type == CommandType::Repair);
+        REQUIRE(worker->navigator().busy());
+        const auto stance = worker->navigator().goal();
+        auto* blocker = walker(sim, stance.x, stance.z);
+        set_land_footprint(*blocker);
+        blocker->set_layer("Land");
+        blocker->set_collision_shape({.type = osc::sim::CollisionShapeType::SPHERE, .sx = 0.7f});
+        for (int tick = 0; tick < 30; ++tick) sim.tick();
+        CHECK(target->health() == 50);
+        REQUIRE_FALSE(worker->command_queue().empty());
+        CHECK(worker->command_queue().front().type == CommandType::Patrol);
+        CHECK(worker->position().z > 11);
+        return;
+    }
 
     CHECK(break_offs(sim, *worker, CommandType::Repair, 12) ==
           std::vector<osc::u32>{target->entity_id()});

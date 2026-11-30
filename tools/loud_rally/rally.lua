@@ -10,6 +10,10 @@ local reassessInterval = 41
 -- A stock five-try transport request took about 480 ticks in the same plan.
 local regroupWindow = retryLimit * 480
 
+local function expired(state)
+    return state.expires and GetGameTick() >= state.expires
+end
+
 local function distance(a, b)
     return VDist2(a[1], a[3], b[1], b[3])
 end
@@ -35,8 +39,8 @@ end
 function AdoptAfterMerge(recipient, previous)
     local state = recipient.OpenSupComLoudRallyState
     if not state then return end
-    if not state.at and previous and previous.at and previous.move and previous.expires
-            and GetGameTick() < previous.expires then
+    if not state.at and not state.expires and previous and previous.at and previous.move
+            and previous.expires and not expired(previous) then
         state.at = previous.at
         state.attempts = previous.attempts
         state.expires = previous.expires
@@ -162,13 +166,14 @@ local function logAssembly(platoon, brain, state, near, total)
 end
 
 function Ready(platoon, brain, origin, threat, state)
-    if not state.at or (state.expires and GetGameTick() >= state.expires) then return false end
+    if not state.at or expired(state) then return false end
     if state.rosterChanged then
         state.rosterChanged = false
         if not route(platoon, brain, origin, state.at, threat) then
             state.at, state.move, state.waitSince = false, false, false
             return false
         end
+        if expired(state) or not brain:PlatoonExists(platoon) then return false end
     end
     local near, total = assembled(platoon, state.at)
     if not atStage(platoon, state.at, near, total) then return false end
@@ -176,10 +181,16 @@ function Ready(platoon, brain, origin, threat, state)
     return true
 end
 
+function CanDepart(platoon, state)
+    if not state.at or expired(state) then return false end
+    local near, total = assembled(platoon, state.at)
+    return atStage(platoon, state.at, near, total)
+end
+
 --- Holds the original LandForce plan so its next iteration can merge nearby
 --- platoons and apply the normal target score with their combined strength.
 function Regroup(platoon, brain, origin, enemy, threat, formation, state)
-    if state.expires and GetGameTick() >= state.expires then return false end
+    if expired(state) then return false end
     if Ready(platoon, brain, origin, threat, state) then
         if GetGameTick() - state.waitSince >= regroupWindow then
             return false
@@ -204,6 +215,7 @@ function Regroup(platoon, brain, origin, enemy, threat, formation, state)
         state.move = false
         state.assemblyLogged = false
     end
+    if expired(state) or not brain:PlatoonExists(platoon) then return false end
     state.attempts = state.attempts + 1
     if path then
         local early, count = assembled(platoon, at)
@@ -220,7 +232,7 @@ function Regroup(platoon, brain, origin, enemy, threat, formation, state)
             WaitTicks(21)
             near, total = assembled(platoon, at)
         end
-        if brain:PlatoonExists(platoon) then
+        if not expired(state) and brain:PlatoonExists(platoon) then
             local complete = atStage(platoon, at, near, total)
             if complete then
                 logAssembly(platoon, brain, state, near, total)
