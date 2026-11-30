@@ -18,16 +18,30 @@ local function distance(a, b)
     return VDist2(a[1], a[3], b[1], b[3])
 end
 
+-- Said once per army and layer, so a game's log shows whether the rally ran.
+local function said(brain, layer, enabled, why)
+    brain.OpenSupComLoudRallySaid = brain.OpenSupComLoudRallySaid or {}
+    if brain.OpenSupComLoudRallySaid[layer] == nil then
+        brain.OpenSupComLoudRallySaid[layer] = enabled
+        LOG(string.format('OpenSupCom LOUD rally: %s %s on %s (%s)', brain.Nickname or brain.ArmyIndex,
+            enabled and 'enabled' or 'disabled', layer, why))
+    end
+    return enabled
+end
+
 function Enabled(brain, layer)
-    if layer ~= 'Land' or brain.BrainType ~= 'AI' then
+    if brain.BrainType ~= 'AI' then
         return false
+    end
+    if layer ~= 'Land' then
+        return said(brain, layer, false, 'not a land platoon')
     end
     for _, opponent in ipairs(ArmyBrains) do
         if opponent.BrainType == 'Human' and IsEnemy(brain.ArmyIndex, opponent.ArmyIndex) then
-            return true
+            return said(brain, layer, true, 'a human enemy')
         end
     end
-    return false
+    return said(brain, layer, false, 'no human enemy')
 end
 
 function Start(platoon)
