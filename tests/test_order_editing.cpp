@@ -703,7 +703,8 @@ TEST_CASE("A right button held moves the selection in formation, facing the drag
     CHECK_FALSE(input.formation_drag());
 }
 
-TEST_CASE("A right click let go before the formation settles moves to the formation's slots",
+TEST_CASE("A right click let go before the formation settles moves to the formation's slots "
+          "at the group's pace",
           "[order_edit][input][formation]") {
     World w;
     Unit& a = w.walker(10, 10);
@@ -715,7 +716,7 @@ TEST_CASE("A right click let go before the formation settles moves to the format
     const UnitCommand c = pending_order(*w.sim, a.entity_id());
     CHECK(c.type == CommandType::Move);
     CHECK(c.formation == "AttackFormation");
-    CHECK_FALSE(c.form_move);
+    CHECK(c.form_move);
 }
 
 TEST_CASE("A Move given a formation sends each unit to its slot at its own pace",

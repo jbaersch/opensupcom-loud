@@ -1435,6 +1435,12 @@ void SimState::route_player_command(const std::vector<u32>& unit_ids, const Unit
             player_order.formation =
                 is_role_formation(player_formation_) ? player_formation_ : std::string(kRoleLine);
             player_order.form_move = true;
+        } else if (human_input_active_ && others.size() > 1 && !player_order.formation.empty() &&
+                   (player_order.type == CommandType::Move ||
+                    player_order.type == CommandType::AggressiveMove)) {
+            // A layout the player chose keeps its pace on the way, as the stock
+            // formations do: a click without a drag is still a formation move.
+            player_order.form_move = true;
         }
         spdlog::debug("Player order tick={} type={} units={} formation='{}' form_move={} "
                       "human_input={} role_formations={} chosen='{}'",
