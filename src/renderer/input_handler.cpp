@@ -565,7 +565,15 @@ void InputHandler::update(Renderer& renderer, sim::SimState& sim, f64 dt,
             if (converts_to_patrol_ && right_button_order(sim, wx, wz) == sim::CommandType::Move) {
                 restart_as_patrol(sim, hovered_command_);
             } else {
-                right_press(sim, wx, wz, shift_held);
+                const bool double_click = !last_right_double_ && last_right_time_ >= 0.0 &&
+                                          clock_ - last_right_time_ <= kDoubleClickSeconds &&
+                                          std::abs(mx - last_right_x_) <= kDoubleClickPixels &&
+                                          std::abs(my - last_right_y_) <= kDoubleClickPixels;
+                right_press(sim, wx, wz, shift_held, double_click);
+                last_right_double_ = double_click;
+                last_right_time_ = clock_;
+                last_right_x_ = mx;
+                last_right_y_ = my;
             }
         }
     }
@@ -1160,7 +1168,7 @@ std::vector<IssuedCommand> InputHandler::right_click_at(sim::SimState& sim, f32 
 
 std::vector<IssuedCommand> InputHandler::issue_right_orders(
     sim::SimState& sim, const std::vector<std::pair<sim::UnitCommand, std::vector<u32>>>& orders,
-    bool shift, const FormationDrag* formation) {
+    bool shift, const FormationDrag* formation, bool loose) {
     std::vector<IssuedCommand> issued;
     for (const auto& [order, units] : orders) {
         sim::UnitCommand cmd = order;
@@ -1173,7 +1181,8 @@ std::vector<IssuedCommand> InputHandler::issue_right_orders(
         }
         // Player-issued: routed so it applies in a beat (and a networked
         // match broadcasts it); a move goes to factories as their rally point.
-        sim.set_human_input_active(true);
+        // (A loose one is the order as it is: no default formation.)
+        sim.set_human_input_active(!loose);
         sim.route_player_command(units, cmd, !shift);
         sim.set_human_input_active(false);
         IssuedCommand out;
@@ -1197,9 +1206,11 @@ std::vector<IssuedCommand> InputHandler::issue_right_orders(
     return issued;
 }
 
-void InputHandler::right_press(sim::SimState& sim, f32 wx, f32 wz, bool shift) {
+void InputHandler::right_press(sim::SimState& sim, f32 wx, f32 wz, bool shift,
+                               bool double_click) {
     formation_.reset();
-    pending_right_ = PendingRight{right_click_orders(sim, wx, wz), shift};
+    pending_right_ = PendingRight{right_click_orders(sim, wx, wz), shift, double_click};
+    if (double_click) return;
     const auto move =
         std::find_if(pending_right_->orders.begin(), pending_right_->orders.end(),
                      [](const auto& order) { return order.first.type == sim::CommandType::Move; });
@@ -1281,7 +1292,7 @@ std::vector<IssuedCommand> InputHandler::right_release(sim::SimState& sim) {
     std::vector<IssuedCommand> issued;
     if (pending_right_) {
         issued = issue_right_orders(sim, pending_right_->orders, pending_right_->shift,
-                                    formation_ ? &*formation_ : nullptr);
+                                    formation_ ? &*formation_ : nullptr, pending_right_->loose);
     }
     pending_right_.reset();
     formation_.reset();

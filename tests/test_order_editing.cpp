@@ -719,6 +719,26 @@ TEST_CASE("A right click let go before the formation settles moves to the format
     CHECK(c.form_move);
 }
 
+TEST_CASE("A double right click sends the selection to the point in no formation",
+          "[order_edit][input][formation]") {
+    World w;
+    Unit& a = w.walker(10, 10);
+    Unit& b = w.walker(14, 10);
+    auto input = formation_input({a.entity_id(), b.entity_id()});
+    input.right_press(*w.sim, 60, 60, false, true);
+    CHECK_FALSE(input.formation_drag());
+    input.right_release(*w.sim);
+    w.sim->tick();
+    REQUIRE_FALSE(a.command_queue().empty());
+    REQUIRE_FALSE(b.command_queue().empty());
+    const UnitCommand c = a.command_queue().front();
+    CHECK(c.type == CommandType::Move);
+    CHECK(c.formation.empty());
+    CHECK_FALSE(c.formed);
+    CHECK(c.speed_cap == 0.0f);
+    CHECK(c.target_pos.x == 60.0f);
+}
+
 TEST_CASE("A Move given a formation sends each unit to its slot at its own pace",
           "[order_edit][formation]") {
     World w;

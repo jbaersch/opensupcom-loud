@@ -247,7 +247,7 @@ public:
     std::vector<IssuedCommand> right_click_at(sim::SimState& sim, f32 wx, f32 wz, bool shift);
 
     /// CUIWorldView's right button: the orders picked at the press, issued at the release
-    void right_press(sim::SimState& sim, f32 wx, f32 wz, bool shift);
+    void right_press(sim::SimState& sim, f32 wx, f32 wz, bool shift, bool double_click = false);
     void right_drag(std::optional<std::array<f32, 2>> cursor, f64 dt);
     std::vector<IssuedCommand> right_release(sim::SimState& sim);
     /// CFormation::LuaFinalize
@@ -451,6 +451,12 @@ private:
     f32 last_click_x_ = 0.0f;
     f32 last_click_y_ = 0.0f;
     bool last_click_double_ = false;
+    /// The same for the right button: a double click sends the selection to
+    /// the point in no formation.
+    f64 last_right_time_ = -1.0;
+    f32 last_right_x_ = 0.0f;
+    f32 last_right_y_ = 0.0f;
+    bool last_right_double_ = false;
     bool lmb_on_ui_ = false;     // current left press began over the UI
     bool lmb_raw_prev_ = false;  // left button last frame, whoever owned it
     bool lmb_on_minimap_ = false; // current left press began on the minimap
@@ -496,6 +502,7 @@ private:
     struct PendingRight {
         std::vector<std::pair<sim::UnitCommand, std::vector<u32>>> orders;
         bool shift = false;
+        bool loose = false; ///< a double click: every unit to the point, in no formation
     };
     std::optional<PendingRight> pending_right_;
     std::optional<FormationDrag> formation_;
@@ -506,7 +513,7 @@ private:
     std::vector<IssuedCommand>
     issue_right_orders(sim::SimState& sim,
                        const std::vector<std::pair<sim::UnitCommand, std::vector<u32>>>& orders,
-                       bool shift, const FormationDrag* formation);
+                       bool shift, const FormationDrag* formation, bool loose = false);
 
     void handle_drag_select(Renderer& renderer, sim::SimState& sim, bool shift);
 
