@@ -916,9 +916,11 @@ void SimState::build_pathfinding_grid() {
     if (!terrain_) return;
     // Reset pathfinder first — it holds a reference to the old grid
     pathfinder_.reset();
+    // One cell per footprint cell: a 1 m building blocks a metre of ground, so
+    // a gap of a metre between buildings stays open to a unit that fits it.
     pathfinding_grid_ = std::make_unique<map::PathfindingGrid>(
         terrain_->heightmap(), terrain_->water_elevation(),
-        terrain_->has_water());
+        terrain_->has_water(), 1);
     pathfinder_ = std::make_unique<map::Pathfinder>(*pathfinding_grid_);
     spdlog::info("Built pathfinding grid: {}x{} cells (cell_size={})",
                  pathfinding_grid_->grid_width(),

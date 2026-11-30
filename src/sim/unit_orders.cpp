@@ -15,6 +15,7 @@
 #include "sim/sim_state.hpp"
 #include "sim/work_range.hpp"
 #include "map/pathfinder.hpp"
+#include "map/pathfinding_grid.hpp"
 #include "map/terrain.hpp"
 
 #include <algorithm>
@@ -368,8 +369,18 @@ bool Unit::holds_standoff(f64 dt, const SimContext& ctx) const {
             left -= length;
         }
     };
-    for (const Vector3& point : waypoints) {
-        append_segment(point);
+    // A route opens on the centre of the cell the unit stands in; that is not a
+    // leg toward the enemy, however it lies against the unit's own spot.
+    const auto* grid = ctx.sim->pathfinding_grid();
+    u32 own_x = 0, own_z = 0;
+    if (grid) grid->world_to_grid(position().x, position().z, own_x, own_z);
+    for (size_t i = 0; i < waypoints.size(); ++i) {
+        u32 x = 0, z = 0;
+        if (grid && i + 1 < waypoints.size()) {
+            grid->world_to_grid(waypoints[i].x, waypoints[i].z, x, z);
+            if (x == own_x && z == own_z) continue;
+        }
+        append_segment(waypoints[i]);
         if (left <= 0) break;
     }
     // Moho exposes only the current steering waypoint in the outer
