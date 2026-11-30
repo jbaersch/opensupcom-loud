@@ -97,7 +97,22 @@ void Unit::note_queue_head() {
                           : std::optional{std::pair{command_queue_.front().command_id,
                                                     command_queue_.front().type}};
     const auto noted = std::exchange(noted_head_, head);
-    if (!noted || noted == head) {
+    if (noted == head) {
+        return;
+    }
+    if (head) {
+        const auto& order = command_queue_.front();
+        spdlog::debug("Order active army={} unit={} blueprint={} id={} kind={} depth={} "
+                      "at=({:.1f},{:.1f}) goal=({:.1f},{:.1f}) target={} build={} formation='{}'",
+                      army(), entity_id(), blueprint_id(), order.command_id,
+                      static_cast<int>(order.type), command_queue_.size(), position().x,
+                      position().z, order.target_pos.x, order.target_pos.z, order.target_id,
+                      order.blueprint_id, order.formation);
+    } else if (noted) {
+        spdlog::debug("Order idle army={} unit={} blueprint={} previous={}",
+                      army(), entity_id(), blueprint_id(), noted->first);
+    }
+    if (!noted) {
         return;
     }
     switch (noted->second) {

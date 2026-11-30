@@ -1020,6 +1020,14 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
     auto& registry = ctx.registry;
     auto* L = ctx.L;
     const u32 order_id = cmd.command_id;
+    const auto log_wait = [&](const char* reason, u32 sample_window = 1) {
+        if (!ctx.sim || (ctx.sim->tick_count() + entity_id()) % 50 >= sample_window) return;
+        spdlog::debug("Build wait tick={} army={} unit={} order={} build={} reason={} "
+                      "at=({:.1f},{:.1f}) site=({:.1f},{:.1f}) nav={} goal=({:.1f},{:.1f})",
+                      ctx.sim->tick_count(), army(), entity_id(), order_id, cmd.blueprint_id,
+                      reason, position().x, position().z, cmd.target_pos.x, cmd.target_pos.z,
+                      static_cast<int>(navigator_.status()), navigator_.goal().x, navigator_.goal().z);
+    };
     if (build_target_id_ == 0) {
         if (!cmd.site_cleared && cmd.clearing_prop_id == 0) {
             // The site, as the task takes it: snapped to the footprint's
@@ -1044,6 +1052,7 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
             }
         }
         if (cmd.clearing_prop_id != 0) {
+            log_wait("clearing-site");
             UnitCommand reclaim;
             reclaim.type = CommandType::Reclaim;
             reclaim.target_id = cmd.clearing_prop_id;
@@ -1091,7 +1100,10 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
                 command_queue_.pop_front();
                 return OrderStep::Next;
             }
-            if (!cmd.approached && waits_out_task(cmd)) return OrderStep::Hold;
+            if (!cmd.approached && waits_out_task(cmd)) {
+                log_wait("retry-approach");
+                return OrderStep::Hold;
+            }
             Vector3 goal = cmd.approached ? navigator_.goal()
                                           : approach_point(*this, cmd.target_pos, half_x + 1, half_z + 1);
             bool new_goal = !cmd.approached;
@@ -1118,6 +1130,7 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
                     goal = at;
                 }
                 if (std::isinf(best_dist2)) {
+                    log_wait("no-free-stance", kTaskRetryTicks);
                     navigator_.abort_move();
                     cmd.approached = false;
                     cmd.task_wait = kTaskRetryTicks;
@@ -1137,11 +1150,15 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
         // Another builder may occupy the approach point. A valid work position
         // can start or join the build without finishing that walk.
         if (cmd.approached && !can_work_here && approach_update(ctx)) {
+            log_wait("approaching-site");
             return OrderStep::Hold;
         }
         // After the walk only range decides: the pathfinder may have moved
         // its goal onto the site
         if (!can_work_here && !(cmd.approached && in_range)) {
+            spdlog::debug("Build cancelled army={} unit={} order={} build={}: "
+                          "approach ended outside work range",
+                          army(), entity_id(), order_id, cmd.blueprint_id);
             command_queue_.pop_front();
             return OrderStep::Next;
         }
@@ -1156,6 +1173,7 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
 
         // Phase 2: Spawn skeleton unit
         if (waits_out_task(cmd)) {
+            log_wait("retry-foundation");
             return OrderStep::Hold;
         }
         if (build_blocked_by_lobby_rules(*this, cmd, ctx)) {
@@ -1163,6 +1181,7 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
             return OrderStep::Next;
         }
         if (turns_to_face(cmd.target_pos)) {
+            log_wait("turning-to-site");
             return OrderStep::Hold;
         }
         if (!find_build_site_frame(registry, cmd.blueprint_id, cmd.target_pos) &&
@@ -1172,6 +1191,7 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
             return destroyed() || !in_registry() ? OrderStep::Gone : OrderStep::Next;
         }
         if (awaits_arm() || waits_paused(cmd)) {
+            log_wait(paused_ ? "paused" : "aiming-build-arm");
             return OrderStep::Hold;
         }
         const u32 building = cmd.command_id; // cmd may go with the scripts' changes
@@ -1179,7 +1199,9 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
         const f32 bonus = cmd.rebuild_bonus;
         switch (start_build(cmd, registry, L)) {
         case BuildStart::Started: break;
-        case BuildStart::AtCap: return hold_for_unit_cap(building);
+        case BuildStart::AtCap:
+            log_wait("unit-cap", kTaskRetryTicks);
+            return hold_for_unit_cap(building);
         case BuildStart::Failed:
             if (!command_queue_.empty() && command_queue_.front().command_id == building)
                 command_queue_.pop_front();

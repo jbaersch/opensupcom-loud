@@ -597,7 +597,14 @@ void SimState::update_formation_marches() {
                    formation_segment_clear(*this, *seat.unit, at, start);
         };
         const bool column_required = members.front()->command_queue().front().formation == kRoleColumn;
+        const bool was_column = march.column;
         march.column = column_required || turning || !std::all_of(seats.begin(), seats.end(), width_clear);
+        if (march.column != was_column) {
+            spdlog::debug("Formation shape tick={} order={} progress={:.1f} column={} "
+                          "requested_column={} turning={}",
+                          tick_count_, members.front()->command_queue().front().command_id,
+                          march.progress, march.column, column_required, turning);
+        }
         if (march.column) column_seats(seats, spacing);
 
         f32 slowest = route.length();
@@ -662,6 +669,13 @@ void SimState::update_formation_marches() {
                 }
             }
             if (final_slots.size() != seats.size()) {
+                const u32 order = members.front()->command_queue().front().command_id;
+                if ((tick_count_ + order) % 50 == 0) {
+                    spdlog::debug("Formation final tick={} order={} fitted={}/{} reason={} "
+                                  "fallback=column",
+                                  tick_count_, order, final_slots.size(), seats.size(),
+                                  march.partial ? "partial-route" : "slot-blocked");
+                }
                 final_slots.clear();
                 column_seats(seats, spacing);
                 f32 position = route.length();

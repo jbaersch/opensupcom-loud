@@ -1495,6 +1495,13 @@ SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitComma
                 const f32 dz = command.target_pos.z - center.z / count;
                 heading = dx * dx + dz * dz > 1e-4f ? dmath::atan2(dx, dz) : 0;
             }
+            if (roles) {
+                spdlog::debug("Formation order tick={} id={} kind={} layout='{}' units={} "
+                              "anchor=({:.1f},{:.1f}) heading={:.3f} supplied_heading={} pace={:.2f}",
+                              tick_count_, command.command_id, static_cast<int>(command.type),
+                              command.formation, slots.size(), command.target_pos.x,
+                              command.target_pos.z, heading, command.has_facing, pace);
+            }
             for (const auto& slot : slots) {
                 UnitCommand cmd = command;
                 cmd.target_pos = slot.position;
@@ -1514,6 +1521,14 @@ SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitComma
                     cmd.slot_offset = {cmd.target_pos.x - anchor.x, 0, cmd.target_pos.z - anchor.z};
                     cmd.has_facing = true;
                     cmd.facing = heading;
+                    if (u && spdlog::default_logger()->should_log(spdlog::level::debug)) {
+                        const auto member = formation_member(*u, u->position());
+                        spdlog::debug("Formation slot tick={} order={} army={} unit={} blueprint={} "
+                                      "role={} range={:.1f} goal=({:.1f},{:.1f})",
+                                      tick_count_, command.command_id, u->army(), slot.unit_id,
+                                      u->blueprint_id(), static_cast<int>(member.role),
+                                      member.weapon_range, cmd.target_pos.x, cmd.target_pos.z);
+                    }
                 }
                 cmd.speed_cap = command.form_move || roles ? pace : 0;
                 cmd.formed = command.form_move || roles;

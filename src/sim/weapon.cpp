@@ -325,6 +325,12 @@ void Weapon::acquire_step(Unit& owner, EntityRegistry& registry, lua_State* L,
     }
     const TargetMark previous = target_mark();
     update_targeting(owner, registry, sim);
+    if (sim && weapon_index == 0 && owner.is_mobile() && previous.entity != target_entity_id) {
+        spdlog::debug("Weapon target tick={} army={} unit={} blueprint={} weapon='{}' "
+                      "previous={} target={} range=({:.1f},{:.1f})",
+                      sim->tick_count(), owner.army(), owner.entity_id(), owner.blueprint_id(),
+                      label, previous.entity, target_entity_id, min_range, max_range);
+    }
     if (L && fires_through_script()) {
         report_target_change(owner, L, previous);
         if (owner.destroyed() || owner.is_dying()) {
@@ -551,8 +557,16 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
          (SimState::kReconLOS | SimState::kReconOmni)) &&
         in_firing_range(owner, *attacker) && can_target(owner, *attacker, sim);
     if (owner.need_unpack() && (head == CommandType::Move || head == CommandType::TransportLoad ||
-                                head == CommandType::WaitForFerry) && !answers_attacker)
+                                head == CommandType::WaitForFerry) && !answers_attacker) {
+        if (sim && weapon_index == 0 && (sim->tick_count() + owner.entity_id()) % 50 == 0) {
+            spdlog::debug("Weapon wait tick={} army={} unit={} blueprint={} order={} kind={} "
+                          "nav={} target={} reason=unpack-movement",
+                          sim->tick_count(), owner.army(), owner.entity_id(), owner.blueprint_id(),
+                          queue.front().command_id, static_cast<int>(head),
+                          static_cast<int>(owner.navigator().status()), target_entity_id);
+        }
         return;
+    }
     // Moho's CAcquireTargetTask checks these before the attacker's desired target.
     if (const Weapon* primary = primary_weapon(owner);
         primary && primary != this && primary->has_target()) {
