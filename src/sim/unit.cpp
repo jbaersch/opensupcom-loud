@@ -688,14 +688,18 @@ void Unit::note_nav_progress(SimContext& ctx) {
         return;
     }
     if (tick == nav_stall_tick_ || (tick - nav_stall_tick_) % kStallLogTicks != 0) return;
+    const Vector3* waypoint = navigator_.waypoint();
     spdlog::debug("Move stalled tick={} army={} unit={} blueprint={} for={} at=({:.1f},{:.1f}) "
                   "goal=({:.1f},{:.1f}) status={} moho={} holding={} formation={} yield={} "
-                  "speed={:.2f} fits_here={}",
+                  "speed={:.2f} fits_here={} waypoint=({:.1f},{:.1f}) left={} meets={} held_for={}",
                   tick, army(), entity_id(), blueprint_id(), tick - nav_stall_tick_, at.x, at.z,
                   navigator_.goal().x, navigator_.goal().z, static_cast<int>(navigator_.status()),
                   navigator_.moho_active(), navigator_.holding(),
                   ctx.sim->formation_drive(entity_id()) != nullptr, formation_yield_for_,
-                  nav_speed_, ctx.sim->footprint_fits_at(footprint(), at.x, at.z));
+                  nav_speed_, ctx.sim->footprint_fits_at(footprint(), at.x, at.z),
+                  waypoint ? waypoint->x : 0.0f,
+                  waypoint ? waypoint->z : 0.0f, navigator_.remaining_waypoints().size(),
+                  navigator_.collision().other, navigator_.held_for());
 }
 
 bool Unit::nav_step(f64 dt, SimContext& ctx) {
