@@ -1436,6 +1436,11 @@ void SimState::route_player_command(const std::vector<u32>& unit_ids, const Unit
                 is_role_formation(player_formation_) ? player_formation_ : std::string(kRoleLine);
             player_order.form_move = true;
         }
+        spdlog::debug("Player order tick={} type={} units={} formation='{}' form_move={} "
+                      "human_input={} role_formations={} chosen='{}'",
+                      tick_count_, static_cast<int>(command.type), others.size(),
+                      player_order.formation, player_order.form_move, human_input_active_,
+                      role_formations_enabled_, player_formation_);
         route_command(others, player_order, clear_existing);
     }
     if (!rally.empty()) {
@@ -1475,8 +1480,13 @@ SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitComma
         const auto slots = plan_formation(
             L_, entity_registry_, terrain_.get(), unit_ids, command.formation, command.target_pos,
             command.has_facing ? std::optional<f32>(command.facing) : std::nullopt);
+        if (slots.empty()) {
+            spdlog::debug("Formation plan empty tick={} order={} layout='{}' units={}", tick_count_,
+                          command.command_id, command.formation, unit_ids.size());
+        }
         if (!slots.empty()) {
-            // The formation keeps its slowest surface unit's pace.
+            // The formation keeps its slowest unit's pace: a role layout's aircraft
+            // too, a scripted layout's surface units only.
             f32 pace = 0;
             Vector3 center{};
             size_t center_count = 0;
@@ -1488,7 +1498,7 @@ SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitComma
                     center.z += u->position().z;
                     ++center_count;
                 }
-                if (u->is_air_unit() || u->effective_speed() <= 0) continue;
+                if ((u->is_air_unit() && !roles) || u->effective_speed() <= 0) continue;
                 pace = pace > 0 ? std::min(pace, u->effective_speed()) : u->effective_speed();
             }
             f32 heading = command.facing;

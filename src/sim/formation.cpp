@@ -1022,7 +1022,7 @@ std::vector<FormationSlot> plan_formation(lua_State* L, const EntityRegistry& re
         const Entity* e = registry.find(id);
         if (e && !e->destroyed() && e->is_unit() && (roles || e->lua_table_ref() >= 0)) {
             const auto& unit = static_cast<const Unit&>(*e);
-            if (roles && (!unit.is_mobile() || unit.is_air_unit() || unit.parent_entity_id() != 0))
+            if (roles && (!unit.is_mobile() || unit.parent_entity_id() != 0))
                 continue;
             members.push_back(roles ? formation_member(unit, unit.position())
                                     : FormationMember{id, unit.army(), unit.position(),
