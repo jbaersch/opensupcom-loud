@@ -978,6 +978,37 @@ TEST_CASE("A player move without a named layout keeps the layout the player chos
     }
 }
 
+TEST_CASE("A role line puts the toughest direct-fire units in front of lighter ones",
+          "[role-formations][formation]") {
+    const bool similar = GENERATE(false, true);
+    CAPTURE(similar);
+    World world(false);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    auto* light_a = world.make("tank", 25.5f, 30.5f);
+    auto* heavy = world.make("tank", 25.5f, 34.5f);
+    auto* light_b = world.make("tank", 25.5f, 38.5f);
+    light_a->set_max_health(similar ? 3500 : 500);
+    light_b->set_max_health(similar ? 3500 : 500);
+    heavy->set_max_health(4000);
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {75.5f, 10, 34.5f};
+    order.formation = osc::sim::kRoleLine;
+    sim.route_command({light_a->entity_id(), heavy->entity_id(), light_b->entity_id()}, order,
+                      true);
+    for (const auto* unit : {light_a, heavy, light_b}) REQUIRE_FALSE(unit->command_queue().empty());
+    const f32 front = heavy->command_queue().front().target_pos.x;
+    for (const auto* unit : {light_a, light_b}) {
+        const f32 x = unit->command_queue().front().target_pos.x;
+        if (similar) CHECK(x == front);
+        else CHECK(x < front);
+    }
+}
+
 TEST_CASE("Formation sweeps keep the fractional path that enters a blocked cell",
           "[role-formations][formation]") {
     World world(false);

@@ -29,7 +29,7 @@ struct FormationSlot {
 };
 
 struct FormationMember {
-    enum class Role { Front, Ranged, Screen, Support };
+    enum class Role { Front, Mid, Ranged, Screen, Support };
     u32 id = 0;
     i32 army = -1;
     Vector3 position;
@@ -37,6 +37,7 @@ struct FormationMember {
     std::string blueprint_id;
     Role role = Role::Front;
     f32 weapon_range = 0;
+    f32 durability = 0; ///< its maximum health
 };
 using PushFormationMember = std::function<void(lua_State*, const FormationMember&)>;
 

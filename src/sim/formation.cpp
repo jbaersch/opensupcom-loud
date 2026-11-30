@@ -151,8 +151,19 @@ std::vector<FormationSlot> plan_role_slots(const std::vector<FormationMember>& u
                                           const Vector3& target, std::optional<f32> facing) {
     const LayoutAxes axes = layout_axes(units, target, facing);
     auto ordered = units;
+    // Direct-fire units under half the group's toughest stand behind the heavy
+    // ones; a group of one kind, or of similar builds, keeps a single front row.
+    f32 toughest = 0;
+    for (const auto& unit : ordered) {
+        if (unit.role == FormationMember::Role::Front) toughest = std::max(toughest, unit.durability);
+    }
+    for (auto& unit : ordered) {
+        if (unit.role == FormationMember::Role::Front && unit.durability < 0.5f * toughest)
+            unit.role = FormationMember::Role::Mid;
+    }
     std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
-        return std::tie(a.role, a.weapon_range, a.id) < std::tie(b.role, b.weapon_range, b.id);
+        return std::tuple(a.role, a.weapon_range, -a.durability, a.id) <
+               std::tuple(b.role, b.weapon_range, -b.durability, b.id);
     });
     const size_t width = name == kRoleColumn ? 1
                          : name == kRoleBox ? static_cast<size_t>(std::ceil(std::sqrt(units.size())))
@@ -898,6 +909,7 @@ FormationMember formation_member(const Unit& unit, const Vector3& position) {
     FormationMember member{unit.entity_id(), unit.army(), position,
                            std::max(unit.footprint_size_x(), unit.footprint_size_z()),
                            unit.blueprint_id()};
+    member.durability = unit.max_health();
     using Role = FormationMember::Role;
     if (unit.has_category("ENGINEER") || unit.has_category("SHIELD") ||
         unit.has_category("COUNTERINTELLIGENCE")) {

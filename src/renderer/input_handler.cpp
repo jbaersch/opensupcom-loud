@@ -1238,6 +1238,8 @@ void InputHandler::right_press(sim::SimState& sim, f32 wx, f32 wz, bool shift) {
         formation_index_ = 0;
     }
     drag.script = formation_scripts_[formation_index_];
+    // A new match starts without a preference while the index outlives it.
+    if (!air && sim::is_role_formation(drag.script)) sim.set_player_formation(drag.script);
     const f32 n = static_cast<f32>(drag.units.size());
     const f32 dx = drag.at.x - sx / n;
     const f32 dz = drag.at.z - sz / n;
