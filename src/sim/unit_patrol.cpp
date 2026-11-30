@@ -9,6 +9,8 @@
 #include "sim/prop.hpp"
 #include "sim/sim_state.hpp"
 #include "sim/weapon.hpp"
+#include "sim/work_range.hpp"
+#include "map/pathfinder.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -199,6 +201,47 @@ Entity* Unit::find_patrol_target(const UnitCommand& cmd, SimContext& ctx) {
     return best_enemy(candidates, guard_scan_radius(), ctx);
 }
 
+bool Unit::autonomous_patrol_work_enabled(const SimState& sim) const {
+    static const CategoryName kPatrolHelper{"PATROLHELPER"};
+    static const CategoryName kRepair{"REPAIR"};
+    return sim.patrol_work_enabled() && sim.army_has_player(army()) && build_rate_ > 0 &&
+           has_category(kPatrolHelper) && has_category(kRepair);
+}
+
+bool Unit::can_start_patrol_work(const Unit& target, const SimContext& ctx) const {
+    static const CategoryName kStructure{"STRUCTURE"};
+    if (!ctx.L || !ctx.sim || army() < 0 || target.destroyed() || target.is_dying() ||
+        target.is_air_unit() || !ctx.sim->is_ally(army(), target.army()) ||
+        ctx.sim->is_neutral(army(), target.army()) || target.has_unit_state("BeingReclaimed") ||
+        target.velocity().x != 0 || target.velocity().y != 0 || target.velocity().z != 0) return false;
+    if (target.is_being_built() ? !target.has_category(kStructure)
+                               : target.health() >= target.max_health() * 0.9f) return false;
+    const auto at = target.position();
+    const f32 dx = at.x - position().x, dz = at.z - position().z;
+    if (dx * dx + dz * dz > guard_scan_radius() * guard_scan_radius()) return false;
+
+    const ArmyBrain* brain = ctx.sim->army_at(static_cast<size_t>(army()));
+    if (!brain || off_map(*ctx.sim, at, 1.0f) || outside_no_rush(*ctx.sim, brain, at)) return false;
+    if (work_gap(*this, at, skirt_extent(target)) > max_build_distance_) {
+        if (effective_speed() <= 0) return false;
+        const auto stance = approach_point(*this, at, target.skirt_size_x() * 0.5f + 1,
+                                           target.skirt_size_z() * 0.5f + 1);
+        const auto from = position();
+        if (ctx.pathfinder &&
+            !ctx.pathfinder->reachable(from.x, from.z, stance.x, stance.z, layer_, naval_draft_,
+                                       is_amphibious() || is_hover())) return false;
+    }
+    const BuildEconomy costs = blueprint_build_economy(ctx.L, target.unit_id());
+    if (costs.time <= 0) return false;
+    const f64 fraction = build_rate_ * SimState::SECONDS_PER_TICK / costs.time;
+    const auto affords = [&](const ResourceState& resource, f64 cost) {
+        return cost <= 0 || resource.stored +
+            (resource.income - resource.requested) * SimState::SECONDS_PER_TICK >= cost * fraction;
+    };
+    const auto& resources = brain->economy();
+    return affords(resources.mass, costs.mass) && affords(resources.energy, costs.energy);
+}
+
 Entity* Unit::find_patrol_work(const UnitCommand& cmd, SimContext& ctx) {
     static const CategoryName kPatrolHelper{"PATROLHELPER"};
     static const CategoryName kCommand{"COMMAND"};
@@ -222,6 +265,7 @@ Entity* Unit::find_patrol_work(const UnitCommand& cmd, SimContext& ctx) {
     const bool energy_full = brain && nearly_full(brain->economy().energy);
     const bool mass_full = brain && nearly_full(brain->economy().mass);
     const bool reclaims = has_category(kReclaim);
+    const bool local_work = cmd.type == CommandType::Patrol && autonomous_patrol_work_enabled(*sim);
     const PatrolBox box = patrol_box(*this, cmd);
     Entity* best = nullptr;
     f32 best_dist2 = 0;
@@ -260,8 +304,11 @@ Entity* Unit::find_patrol_work(const UnitCommand& cmd, SimContext& ctx) {
                 }
                 weight = 0.5f;
             } else {
-                if (!energy_full || !mass_full || other.health() >= other.max_health() * 0.9f ||
-                    other.has_unit_state("BeingReclaimed")) {
+                if (local_work && std::find(cmd.patrol_claimed.begin(), cmd.patrol_claimed.end(), id) !=
+                                      cmd.patrol_claimed.end()) continue;
+                const bool stock_work = energy_full && mass_full &&
+                    other.health() < other.max_health() * 0.9f && !other.has_unit_state("BeingReclaimed");
+                if (!(local_work ? can_start_patrol_work(other, ctx) : stock_work)) {
                     continue;
                 }
                 weight = 2.0f;

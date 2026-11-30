@@ -173,6 +173,7 @@ struct LocalTacticsOptions {
     bool reactions = false;
     bool formations = false;
     bool loud_ai_staging = false;
+    bool patrol_work = false;
 };
 extern LocalTacticsOptions g_local_tactics;
 void apply_local_tactics(osc::sim::GameSetup& setup);

@@ -568,6 +568,7 @@ SimState::ChecksumParts SimState::checksum_parts() const {
     if (standoff_enabled_) armies.mix(0x5354414eu); // "STAN"
     if (role_formations_enabled_) armies.mix(0x524f4c45u); // "ROLE"
     if (combat_reactions_enabled_) armies.mix(0x434f4d42u); // "COMB"
+    if (patrol_work_enabled_) armies.mix(0x5054524cu); // "PTRL"
     if (!role_marches_.empty()) {
         armies.mix(role_marches_.size());
         for (const auto& [key, march] : role_marches_) {

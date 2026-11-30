@@ -83,6 +83,8 @@ void apply_local_tactics(sim::GameSetup& setup) {
     if (g_local_tactics.formations) setup.options.set_bool("OpenSupComRoleFormations", true);
     if (g_local_tactics.loud_ai_staging && !lua::mp_net_state().transport_ready)
         setup.options.set_bool("OpenSupComLoudAIStaging", true);
+    if (g_local_tactics.patrol_work && !lua::mp_net_state().transport_ready)
+        setup.options.set_bool("OpenSupComPatrolWork", true);
 }
 
 /// The pathing a recorded game (a replay, or a save's history) plays with:

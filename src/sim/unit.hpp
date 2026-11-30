@@ -1641,6 +1641,8 @@ private:
     /// What a patrolling PATROLHELPER breaks off to reclaim or repair
     /// (Moho's EvaluatePatrolReclaimAttack), or null.
     Entity* find_patrol_work(const UnitCommand& cmd, SimContext& ctx);
+    bool autonomous_patrol_work_enabled(const SimState& sim) const;
+    bool can_start_patrol_work(const Unit& target, const SimContext& ctx) const;
     OrderStep order_reclaim(UnitCommand& cmd, f64 dt, SimContext& ctx);
     OrderStep reclaim_work(UnitCommand& cmd, f64 dt, SimContext& ctx);
     OrderStep order_repair(UnitCommand& cmd, f64 dt, SimContext& ctx, f32 econ_eff);

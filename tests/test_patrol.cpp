@@ -466,6 +466,80 @@ TEST_CASE("A patrolling engineer repairs a damaged ally only with both stores ne
           std::vector<osc::u32>{ally->entity_id()});
 }
 
+TEST_CASE("Local patrol work repairs or finishes a funded structure and resumes patrol", "[patrol]") {
+    osc::lua::LuaState lua;
+    REQUIRE(lua.do_string(R"(
+        __blueprints = { patrol_site = { Economy = {
+            BuildTime = 15, BuildCostMass = 100, BuildCostEnergy = 100 } } }
+    )").ok());
+    SimState sim(lua.raw(), nullptr);
+    flat(sim);
+    two_armies(sim);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComPatrolWork", true);
+    sim.set_game_setup(setup);
+    sim.set_command_source(0, 0, true);
+    auto* worker = engineer(sim, 10, 10);
+    worker->add_category("REPAIR");
+    worker->set_build_rate(10);
+    worker->set_max_build_distance(10);
+    worker->set_guard_scan_radius(8);
+    auto* target = still(sim, 0, 14, 12);
+    target->add_category("STRUCTURE");
+    target->set_unit_id("patrol_site");
+    target->set_health(50);
+    worker->push_command(patrol(90, 10, 1), true);
+    store(sim, 900, 100);
+
+    SECTION("Repairs a damaged structure without full storage") {}
+    SECTION("A commander finishes an unfinished structure even at full hull health") {
+        worker->add_category("COMMAND");
+        target->set_health(100);
+        target->set_fraction_complete(0.5f);
+        target->set_is_being_built(true);
+    }
+    SECTION("Does not queue work with no energy to spend") {
+        store(sim, 900, 0);
+        CHECK(break_offs(sim, *worker, CommandType::Repair, 12).empty());
+        return;
+    }
+    SECTION("Does not abandon patrol to help a structure outside the local scan") {
+        target->set_position({35, 0, 12});
+        target->place_now();
+        CHECK(break_offs(sim, *worker, CommandType::Repair, 12).empty());
+        return;
+    }
+    SECTION("Keeps walking when a damaged structure is across impassable water") {
+        constexpr int map_size = 128;
+        constexpr int height_samples = map_size + 1;
+        std::vector<osc::u16> heights(height_samples * height_samples, 10);
+        for (int z = 0; z < height_samples; ++z) {
+            for (int x = 13; x <= 19; ++x) heights[z * height_samples + x] = 0;
+        }
+        osc::map::Heightmap terrain(map_size, map_size, 1.0f, std::move(heights));
+        sim.set_terrain(std::make_unique<osc::map::Terrain>(std::move(terrain), 5.0f, true));
+        sim.build_pathfinding_grid();
+        set_land_footprint(*worker);
+        worker->set_layer("Land");
+        worker->set_max_build_distance(2);
+        worker->set_guard_scan_radius(20);
+        worker->push_command(patrol(10, 50, 1), true);
+        target->set_position({23, 0, 12});
+        target->place_now();
+        CHECK(break_offs(sim, *worker, CommandType::Repair, 12).empty());
+        CHECK(worker->position().z > 11);
+        return;
+    }
+
+    CHECK(break_offs(sim, *worker, CommandType::Repair, 12) ==
+          std::vector<osc::u32>{target->entity_id()});
+    for (int tick = 0; tick < 70; ++tick) sim.tick();
+    CHECK(target->health() == target->max_health());
+    CHECK_FALSE(target->is_being_built());
+    REQUIRE_FALSE(worker->command_queue().empty());
+    CHECK(worker->command_queue().front().type == CommandType::Patrol);
+}
+
 TEST_CASE("A patrolling engineer leaves a prop of a resource it has no room for", "[patrol]") {
     LuaGuard g;
     SimState sim(g.L, nullptr);

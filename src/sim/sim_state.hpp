@@ -425,6 +425,7 @@ public:
     bool standoff_enabled() const { return standoff_enabled_; }
     bool role_formations_enabled() const { return role_formations_enabled_; }
     bool combat_reactions_enabled() const { return combat_reactions_enabled_; }
+    bool patrol_work_enabled() const { return patrol_work_enabled_; }
     const FormationDrive* formation_drive(u32 unit) const {
         const auto it = role_drives_.find(unit);
         return it == role_drives_.end() ? nullptr : &it->second;
@@ -1141,6 +1142,7 @@ private:
     bool standoff_enabled_ = false;
     bool role_formations_enabled_ = false;
     bool combat_reactions_enabled_ = false;
+    bool patrol_work_enabled_ = false;
     std::map<FormationMarchKey, FormationMarch> role_marches_;
     std::map<FormationMarchKey, std::set<u32>> role_threats_; // derived before weapons
     std::unordered_map<u32, FormationDrive> role_drives_; // rebuilt before unit orders

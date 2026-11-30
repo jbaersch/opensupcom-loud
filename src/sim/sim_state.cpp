@@ -1583,6 +1583,7 @@ void SimState::set_game_setup(GameSetup setup) {
     standoff_enabled_ = false;
     role_formations_enabled_ = false;
     combat_reactions_enabled_ = false;
+    patrol_work_enabled_ = false;
     for (const auto& [key, value] : setup.options.values) {
         const bool enabled = (value.type == GameOptionValue::Type::Boolean && value.bool_value) ||
                              (value.type == GameOptionValue::Type::String &&
@@ -1591,6 +1592,7 @@ void SimState::set_game_setup(GameSetup setup) {
         if (key == "OpenSupComStandoff") standoff_enabled_ = enabled;
         if (key == "OpenSupComRoleFormations") role_formations_enabled_ = enabled;
         if (key == "OpenSupComCombatReactions") combat_reactions_enabled_ = enabled;
+        if (key == "OpenSupComPatrolWork") patrol_work_enabled_ = enabled;
     }
     recorded_replay_.setup = std::move(setup);
     recorded_replay_.has_setup = true;

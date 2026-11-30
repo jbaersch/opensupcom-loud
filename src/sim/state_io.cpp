@@ -26,7 +26,8 @@ namespace osc::sim {
 namespace {
 
 constexpr char kMagic[8] = {'O', 'S', 'C', 'S', 'I', 'M', '0', '1'};
-constexpr u32 kVersion = 85; // Weapon target origin uses the spare bits of its target flag byte.
+// Version 85 uses spare bits in the weapon-target and local gameplay option bytes.
+constexpr u32 kVersion = 85;
                              // 4: jammers' fake blips (M215e); 5: intel handles (M215g);
                              // 6: weapons' lead physics;
                              // 7: unit cap costs, the army's cap exemption, build cap waits;
@@ -336,7 +337,7 @@ void StateIO::save(StateWriter& w, const SimState& sim) {
     w.b(sim.cheats_enabled_);
     w.b(sim.standoff_enabled_);
     w.b(sim.role_formations_enabled_);
-    w.b(sim.combat_reactions_enabled_);
+    w.u8v((sim.combat_reactions_enabled_ ? 1 : 0) | (sim.patrol_work_enabled_ ? 2 : 0));
     w.size(sim.role_marches_.size());
     for (const auto& [key, march] : sim.role_marches_) {
         const auto [id, x, z] = key;
@@ -570,7 +571,9 @@ void StateIO::load(StateReader& r, SimState& sim) {
     sim.cheats_enabled_ = r.b();
     sim.standoff_enabled_ = r.b();
     sim.role_formations_enabled_ = r.b();
-    sim.combat_reactions_enabled_ = r.b();
+    const u8 gameplay_flags = r.u8v();
+    sim.combat_reactions_enabled_ = (gameplay_flags & 1) != 0;
+    sim.patrol_work_enabled_ = (gameplay_flags & 2) != 0;
     sim.role_drives_.clear();
     sim.role_threats_.clear();
     sim.role_marches_.clear();

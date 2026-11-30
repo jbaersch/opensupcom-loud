@@ -26,6 +26,28 @@ function Enabled(brain, layer)
     return false
 end
 
+function Start(platoon)
+    local state = { attempts = 0 }
+    platoon.OpenSupComLoudRallyState = state
+    return state
+end
+
+function AdoptAfterMerge(recipient, previous)
+    local state = recipient.OpenSupComLoudRallyState
+    if not state then return end
+    if not state.at and previous and previous.at and previous.move and previous.expires
+            and GetGameTick() < previous.expires then
+        state.at = previous.at
+        state.attempts = previous.attempts
+        state.expires = previous.expires
+        state.from = previous.move
+    end
+    if state.at then
+        state.rosterChanged = true
+        state.assemblyLogged = false
+    end
+end
+
 local function route(platoon, brain, origin, at, threat)
     if brain:GetThreatAtPosition(at, ScenarioInfo.IMAPBlocks, true, 'AntiSurface') > threat then
         return false
@@ -118,16 +140,47 @@ local function atStage(platoon, at, near, total)
     return center and distance(center, at) <= arrivalRadius
 end
 
-function IsAssembled(platoon, at)
-    local near, total = assembled(platoon, at)
-    return atStage(platoon, at, near, total)
+local function moveTag(platoon, brain, state)
+    if not state.move then
+        state.move = string.format('%d/%s/%s/%d', brain.ArmyIndex,
+            tostring(platoon.BuilderName), tostring(platoon.BuilderInstance), GetGameTick())
+        if state.from then
+            LOG(string.format('OpenSupCom LOUD rally: %s inherited rally=%s from=%s',
+                brain.Nickname, state.move, state.from))
+        end
+    end
+    return state.move
+end
+
+local function logAssembly(platoon, brain, state, near, total)
+    if state.assemblyLogged then return end
+    local tag = moveTag(platoon, brain, state)
+    LOG(string.format('OpenSupCom LOUD rally: %s assembled %d/%d at %.1f %.1f rally=%s',
+        brain.Nickname, near, total, state.at[1], state.at[3], tag))
+    state.assemblyLogged = true
+    state.waitSince = state.waitSince or GetGameTick()
+end
+
+function Ready(platoon, brain, origin, threat, state)
+    if not state.at or (state.expires and GetGameTick() >= state.expires) then return false end
+    if state.rosterChanged then
+        state.rosterChanged = false
+        if not route(platoon, brain, origin, state.at, threat) then
+            state.at, state.move, state.waitSince = false, false, false
+            return false
+        end
+    end
+    local near, total = assembled(platoon, state.at)
+    if not atStage(platoon, state.at, near, total) then return false end
+    logAssembly(platoon, brain, state, near, total)
+    return true
 end
 
 --- Holds the original LandForce plan so its next iteration can merge nearby
 --- platoons and apply the normal target score with their combined strength.
 function Regroup(platoon, brain, origin, enemy, threat, formation, state)
-    if state.at and IsAssembled(platoon, state.at) then
-        state.waitSince = state.waitSince or GetGameTick()
+    if state.expires and GetGameTick() >= state.expires then return false end
+    if Ready(platoon, brain, origin, threat, state) then
         if GetGameTick() - state.waitSince >= regroupWindow then
             return false
         end
@@ -148,16 +201,19 @@ function Regroup(platoon, brain, origin, enemy, threat, formation, state)
         at, path, time = choose(platoon, brain, origin, enemy, threat)
         state.at = at
         state.waitSince = false
+        state.move = false
+        state.assemblyLogged = false
     end
     state.attempts = state.attempts + 1
     if path then
         local early, count = assembled(platoon, at)
-        state.move = state.move or string.format('%d/%s/%s/%d', brain.ArmyIndex,
-            tostring(platoon.BuilderName), tostring(platoon.BuilderInstance), GetGameTick())
+        local tag = moveTag(platoon, brain, state)
         LOG(string.format('OpenSupCom LOUD rally: %s moves %d units to %.1f %.1f rally=%s',
-            brain.Nickname, count, at[1], at[3], state.move))
+            brain.Nickname, count, at[1], at[3], tag))
         platoon.MoveThread = platoon:ForkThread(platoon.MovePlatoon, path, formation, false, 12)
         local deadline = GetGameTick() + math.ceil(time * 20) + reinforcementWait
+        state.expires = state.expires or deadline + regroupWindow
+        deadline = math.min(deadline, state.expires)
         local near, total = early, count
         while brain:PlatoonExists(platoon) and not atStage(platoon, at, near, total)
                 and GetGameTick() < deadline do
@@ -166,11 +222,11 @@ function Regroup(platoon, brain, origin, enemy, threat, formation, state)
         end
         if brain:PlatoonExists(platoon) then
             local complete = atStage(platoon, at, near, total)
-            local result = complete and 'assembled' or 'gathered'
-            LOG(string.format('OpenSupCom LOUD rally: %s %s %d/%d at %.1f %.1f rally=%s',
-                brain.Nickname, result, near, total, at[1], at[3], state.move))
             if complete then
-                state.waitSince = GetGameTick()
+                logAssembly(platoon, brain, state, near, total)
+            else
+                LOG(string.format('OpenSupCom LOUD rally: %s gathered %d/%d at %.1f %.1f rally=%s',
+                    brain.Nickname, near, total, at[1], at[3], tag))
             end
         end
         WaitTicks(reassessInterval)

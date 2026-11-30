@@ -1081,17 +1081,20 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
         const bool in_range = work_gap(*this, cmd.target_pos, skirt) <= max_build_distance_;
         const bool can_work_here = in_range && off_site(position());
         const bool retrying = navigator_.status() == Navigator::Status::WaitingForPath;
-        if (!can_work_here && (!cmd.approached || retrying)) {
+        const bool avoids_contact = ctx.sim && ctx.pathfinder && ctx.sim->avoids_unit_contact(*this);
+        // A friendly can occupy the stance after the path has been accepted.
+        const bool recheck_stance = avoids_contact &&
+            (!navigator_.busy() || (ctx.sim->tick_count() + entity_id()) % kTaskRetryTicks == 0);
+        if (!can_work_here && (!cmd.approached || retrying || recheck_stance)) {
             if (!cmd.approached && effective_speed() <= 0) {
                 command_queue_.pop_front();
                 return OrderStep::Next;
             }
-            if (waits_out_task(cmd)) return OrderStep::Hold;
+            if (!cmd.approached && waits_out_task(cmd)) return OrderStep::Hold;
             Vector3 goal = cmd.approached ? navigator_.goal()
                                           : approach_point(*this, cmd.target_pos, half_x + 1, half_z + 1);
             bool new_goal = !cmd.approached;
-            if (ctx.sim && ctx.pathfinder && ctx.sim->avoids_unit_contact(*this) &&
-                ctx.sim->formation_position_occupied(*this, goal)) {
+            if (avoids_contact && ctx.sim->formation_position_occupied(*this, goal)) {
                 const auto site = cmd.target_pos;
                 const auto from = position();
                 const std::array<Vector3, 8> directions{{
@@ -1584,6 +1587,14 @@ OrderStep Unit::order_repair(UnitCommand& cmd, f64 dt, SimContext& ctx, f32 econ
     if (!rtarget || rtarget->destroyed() || !rtarget->is_unit()) {
         return done();
     }
+    const bool patrol_work = cmd.from_patrol && command_queue_.size() > 1 &&
+                             command_queue_[1].type == CommandType::Patrol && ctx.sim &&
+                             autonomous_patrol_work_enabled(*ctx.sim);
+    if (patrol_work && !cmd.approached && repair_target_id_ != target_id &&
+        build_target_id_ != target_id &&
+        !can_start_patrol_work(static_cast<const Unit&>(*rtarget), ctx)) {
+        return done();
+    }
     if (cmd.from_station_assist &&
         (command_queue_.size() > 1 || !station_assist_enabled(*this) || !ctx.sim ||
          !station_can_assist(*this, static_cast<const Unit&>(*rtarget), *ctx.sim))) {
@@ -1657,6 +1668,10 @@ OrderStep Unit::order_repair(UnitCommand& cmd, f64 dt, SimContext& ctx, f32 econ
                 return OrderStep::Hold;
             }
             if (gap > max_build_distance_) {
+                if (patrol_work) command_queue_[1].patrol_claimed.push_back(target_id);
+                return done();
+            }
+            if (patrol_work && cmd.approached && !can_start_patrol_work(runit, ctx)) {
                 return done();
             }
         } else if (gap > 2 * max_build_distance_) {

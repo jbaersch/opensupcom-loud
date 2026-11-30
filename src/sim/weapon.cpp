@@ -711,10 +711,11 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
             });
     }
     if (best_id == 0) return;
-    if (promote && !best_in_range) return;
+    const bool promotes_to_firing = promote && best_in_range;
+    if (promote && !promotes_to_firing && !always_recheck_target) return;
     if (held && prefer_firing && held_in_range && !best_in_range) return;
     // Within the same range band, a recheck still requires a higher priority.
-    if (current_priority >= 0 && !promote && best_priority >= current_priority) return;
+    if (current_priority >= 0 && !promotes_to_firing && best_priority >= current_priority) return;
     target_entity_id = best_id;
     automatic_target = stationary_acquisition;
     // An idle aircraft's weapon with AutoInitiateAttackCommand makes the pick

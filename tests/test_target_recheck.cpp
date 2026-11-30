@@ -108,6 +108,23 @@ TEST_CASE("A stationary weapon switches from tracking to a target it can shoot",
     CHECK(s.weapon->target_entity_id == (explicit_target ? tracked.entity_id() : nearby.entity_id()));
 }
 
+TEST_CASE("A stationary weapon still rechecks priorities between tracking-only targets",
+          "[weapon][target-recheck]") {
+    RecheckScene s;
+    s.owner->set_motion_type("RULEUMT_None");
+    s.weapon->tracking_radius = 1.2f;
+    const auto& tracked = s.unit(1, 64, 110);
+    s.update();
+    REQUIRE(s.weapon->target_entity_id == tracked.entity_id());
+    REQUIRE_FALSE(s.weapon->in_firing_range(*s.owner, tracked));
+
+    auto& higher_priority = s.unit(1, 64, 109);
+    higher_priority.add_category("TOP");
+    REQUIRE_FALSE(s.weapon->in_firing_range(*s.owner, higher_priority));
+    for (int i = 0; i < 5; ++i) s.update();
+    CHECK(s.weapon->target_entity_id == higher_priority.entity_id());
+}
+
 TEST_CASE("A top-priority target survives a nearer or better-aligned equal-priority candidate",
           "[weapon][target-recheck]") {
     RecheckScene s;

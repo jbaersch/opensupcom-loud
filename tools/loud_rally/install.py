@@ -29,7 +29,7 @@ INSERT_BEFORE = {
                 end
             end
         end
-        local rallyState = { attempts = 0 }
+        local rallyState = rally and rally.Start(self)
         local rallyEnemy, rallyScore, attackFromRally
 """,
     9083: """
@@ -46,18 +46,19 @@ INSERT_BEFORE = {
                 if targettype == 'HiPri' then
                     targetLocation = LOUDCOPY(target.Position)
                     targetclass = target.Type
-                    if rallyState.at and not rally.IsAssembled(self, rallyState.at) then
+                    if rallyState.at then
                         local threat = CalculatePlatoonThreat(self, 'Surface', ALLUNITS)
-                        if not rally.Regroup(self, aiBrain, platPos, targetLocation,
-                                threat, PlatoonFormation, rallyState) then
-                            return self:SetAIPlan('ReturnToBaseAI', aiBrain)
+                        if rally.Ready(self, aiBrain, platPos, threat, rallyState) then
+                            attackFromRally = rallyState.move
+                        else
+                            if not rally.Regroup(self, aiBrain, platPos, targetLocation,
+                                    threat, PlatoonFormation, rallyState) then
+                                self.OpenSupComLoudRallyState = nil
+                                return self:SetAIPlan('ReturnToBaseAI', aiBrain)
+                            end
+                            continue
                         end
-                        continue
                     end
-                end
-                if targettype == 'HiPri' and rallyState.move and rallyState.at
-                    and rally.IsAssembled(self, rallyState.at) then
-                    attackFromRally = rallyState.move
                 end
             end
 """,
@@ -66,6 +67,7 @@ INSERT_BEFORE = {
                     local threat = CalculatePlatoonThreat(self, 'Surface', ALLUNITS)
                     if not rally.Regroup(self, aiBrain, platPos, rallyEnemy,
                             threat, PlatoonFormation, rallyState) then
+                        self.OpenSupComLoudRallyState = nil
                         return self:SetAIPlan('ReturnToBaseAI', aiBrain)
                     end
                     continue
@@ -73,13 +75,13 @@ INSERT_BEFORE = {
 """,
     9369: """
                 if rally and usedTransports then
-                    rallyState = { attempts = 0 }
+                    rallyState = rally.Start(self)
                     notargetcount = 0
                 end
 """,
     9391: """
                         if rally then
-                            rallyState = { attempts = 0 }
+                            rallyState = rally.Start(self)
                             notargetcount = 0
                         end
                         if attackFromRally then
@@ -87,6 +89,24 @@ INSERT_BEFORE = {
                                 aiBrain.Nickname, table.getn(GetPlatoonUnits(self)), GetGameTick(),
                                 attackFromRally))
                         end
+""",
+    10214: """
+                local rallyMerge, donorRally
+                if planName == 'LandForceAILOUD' and self.PlanName == planName
+                    and self.OpenSupComLoudRallyState then
+                    rallyMerge = import('/lua/opensupcom_loud_rally.lua')
+                    donorRally = aPlat.OpenSupComLoudRallyState
+                end
+""",
+    10216: """
+                if rallyMerge then
+                    for _, unit in validUnits do
+                        if not unit.Dead and unit.PlatoonHandle == self then
+                            rallyMerge.AdoptAfterMerge(self, donorRally)
+                            break
+                        end
+                    end
+                end
 """,
 }
 
