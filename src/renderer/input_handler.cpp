@@ -159,9 +159,6 @@ std::optional<sim::CommandType> friendly_mode(sim::SimState& sim,
          (!target.has_category("FACTORY") && !target.has_category("SILO")))) {
         return sim::CommandType::Repair;
     }
-    // A guard only follows a unit at an enhancement; the repair order is what
-    // helps with it.
-    if (target.is_enhancing() && has("RULEUCC_Repair")) return sim::CommandType::Repair;
     const bool only_target =
         std::all_of(units.begin(), units.end(), [&](const sim::Unit* u) { return u == &target; });
     if (has("RULEUCC_Guard") && !target.has_category("CAMPAIGNGATE") && !only_target) {

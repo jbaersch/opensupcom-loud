@@ -2499,6 +2499,18 @@ OrderStep Unit::order_guard(UnitCommand& cmd, f64 dt, SimContext& ctx, f32 econ_
                 }
             }
         }
+    } else if (repairs && !rebuilder && target_unit->is_enhancing() && !target_unit->is_paused() &&
+               target_unit->enhance_build_time_ > 0 && !needs_repair()) {
+        // Help an enhancement: a repair order takes it up as work (see
+        // order_repair), ahead of the guard, which carries on when it is done.
+        working = true;
+        UnitCommand help;
+        help.type = CommandType::Repair;
+        help.target_id = cmd.target_id;
+        help.target_pos = target->position();
+        help.from_guard = true;
+        command_queue_.push_front(std::move(help));
+        return OrderStep::Next;
     } else if (repairs && !rebuilder && target_unit->silo_building() && !target_unit->is_paused() &&
                (silo_assist_id_ == cmd.target_id || !needs_repair())) {
         // Assist a silo's missile: this unit's build power on it, at
