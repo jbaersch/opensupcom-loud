@@ -777,6 +777,35 @@ TEST_CASE("A friendly idle unit makes room with a move while the role formation 
     CHECK(second->position().x > 77);
 }
 
+TEST_CASE("A role line marches on while one member is held in place",
+          "[role-formations][formation]") {
+    const bool moho = GENERATE(false, true);
+    CAPTURE(moho);
+    World world(moho);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    auto* first = world.make("tank", 23.5f, 48.5f);
+    auto* second = world.make("tank", 23.5f, 51.5f);
+    auto* held = world.make("tank", 23.5f, 45.5f);
+    const auto start = held->position();
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {80.5f, 10, 50};
+    order.formation = osc::sim::kRoleLine;
+    sim.route_command({first->entity_id(), second->entity_id(), held->entity_id()}, order, true);
+    for (int tick = 0; tick < 1500 && first->position().x < 77; ++tick) {
+        sim.tick();
+        held->set_position(start); // boxed in by its neighbours
+    }
+    // The held member does not hold the others at the start line for good.
+    CHECK(first->position().x > 77);
+    CHECK(second->position().x > 77);
+    CHECK(held->position().x < 30);
+}
+
 TEST_CASE("A role line passes a narrow gap at the slowest member's pace",
           "[role-formations][formation]") {
     const bool moho = GENERATE(false, true);

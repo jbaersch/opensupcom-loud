@@ -748,6 +748,37 @@ TEST_CASE("A Move given a formation sends each unit to its slot at its own pace"
     CHECK_FALSE(ca.formed);
 }
 
+TEST_CASE("A layout move of aircraft alone keeps the slowest aircraft's pace",
+          "[order_edit][formation]") {
+    World w;
+    const char* code = R"(
+        local formations = {AttackFormation = function() return {{-1, 0}, {1, 0}} end}
+        function import() return formations end
+    )";
+    REQUIRE(luaL_loadbuffer(w.L, code, std::strlen(code), "formations") == 0);
+    REQUIRE(lua_pcall(w.L, 0, 0, 0) == 0);
+    Unit& slow = w.walker(10, 10);
+    Unit& fast = w.walker(14, 10);
+    slow.set_max_speed(3);
+    fast.set_max_speed(5);
+    for (Unit* u : {&slow, &fast}) {
+        u->set_motion_type("RULEUMT_Air");
+        u->set_layer("Air");
+        lua_newtable(w.L);
+        u->set_lua_table_ref(luaL_ref(w.L, LUA_REGISTRYINDEX));
+    }
+    UnitCommand c;
+    c.type = CommandType::Move;
+    c.target_pos = {60, 0, 60};
+    c.formation = "AttackFormation";
+    c.form_move = true;
+    w.sim->route_command({slow.entity_id(), fast.entity_id()}, c, true);
+    REQUIRE_FALSE(slow.command_queue().empty());
+    REQUIRE_FALSE(fast.command_queue().empty());
+    CHECK(slow.command_queue().front().speed_cap == 3.0f);
+    CHECK(fast.command_queue().front().speed_cap == 3.0f);
+}
+
 TEST_CASE("A quick Role Line keeps the slowest surface pace and puts support behind fighters",
           "[role-formations][formation]") {
     World w;
