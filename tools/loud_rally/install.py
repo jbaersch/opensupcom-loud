@@ -152,6 +152,7 @@ UNIT_SHA256 = "d92de7af5308ea1ed0198310463f7c53366856ea78797adc9274fd75775d0fb9"
 UNIT_INSERT_BEFORE = {
     4769: """
         buffTypes = { 'Regen', 'Health', 'VisionRadius', 'Damage', 'RateOfFire' }
+        import('/lua/opensupcom_loud_veterancy.lua').Prepare(self)
 """,
 }
 UNITVIEW_SHA256 = "f352435266b99a1a84c1cdea9fd55329c5bf19d29f50b1442e7a24b5cec97cc3"

@@ -30,6 +30,17 @@ if BuffBlueprint then
     end
 end
 
+-- LOUD's rate of fire buff divides by every weapon's rate of fire; a death
+-- weapon has none, which would stop the level from being applied.
+function Prepare(unit)
+    for i = 1, unit:GetWeaponCount() do
+        local bp = unit:GetWeapon(i).bp
+        if not bp.RateOfFire then
+            bp.RateOfFire = 1
+        end
+    end
+end
+
 -- The veterancy level a unit's kills have reached, by the blueprint's thresholds.
 function Level(bp, kills)
     local thresholds = bp.Veteran or import('/lua/game.lua').VeteranDefault
