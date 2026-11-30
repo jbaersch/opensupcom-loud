@@ -126,15 +126,15 @@ INSERT_BEFORE = {
 }
 
 # LOUD 8.25, /lua/AI/AIBuilders/Loud_AI_Factory_Land_Builders.lua. Once the
-# army owns a tier 3 land factory its tier 1 bots and tanks stop: the factories
-# that can make better units are not left to the old ones' output.
+# base has a tier 3 land factory its tier 1 bots and tanks stop there: the base's
+# better units are not left to the old ones' output.
 BUILDERS_SHA256 = "ae6f9603a5a10e3da095cba1fb089bba73445f11ea7d007fd83329b824750f5b"
 BUILDERS_INSERT_BEFORE = {
     137: """
-            { UCBC, 'HaveLessThanUnitsWithCategory', { 1, FACTORY * LAND * TECH3 }},
+            { UCBC, 'FactoryLessAtLocation', { 'LocationType', 1, LANDT3 }},
 """,
     156: """
-            { UCBC, 'HaveLessThanUnitsWithCategory', { 1, FACTORY * LAND * TECH3 }},
+            { UCBC, 'FactoryLessAtLocation', { 'LocationType', 1, LANDT3 }},
 """,
 }
 
