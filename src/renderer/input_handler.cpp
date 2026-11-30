@@ -148,8 +148,15 @@ std::optional<sim::CommandType> friendly_mode(sim::SimState& sim,
                                                       : sim::CommandType::TransportLoad;
         }
     }
+    // A factory or silo under construction is guarded for its builder's work;
+    // one its builder left (called off, or gone) is taken up again as a repair.
+    const auto* creator = sim.entity_registry().find(target.creator_id());
+    const bool abandoned =
+        !creator || creator->destroyed() || !creator->is_unit() ||
+        static_cast<const sim::Unit*>(creator)->build_target_id() != target.entity_id();
     if (target.is_being_built() && has("RULEUCC_Repair") &&
-        (target.is_mobile() || (!target.has_category("FACTORY") && !target.has_category("SILO")))) {
+        (target.is_mobile() || abandoned ||
+         (!target.has_category("FACTORY") && !target.has_category("SILO")))) {
         return sim::CommandType::Repair;
     }
     const bool only_target =
