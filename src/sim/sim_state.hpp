@@ -1024,6 +1024,9 @@ private:
     /// Moho's stage B: each unit's orders, in creation order.
     void tick_unit_orders();
     void update_formation_marches();
+    /// The turn from the order's heading that faces a visible armed enemy near `end`; none when a
+    /// heading was dragged or no enemy is in the group's reach.
+    f32 threat_turn(const std::vector<Unit*>& members, const Vector3& end) const;
     void update_formation_threats();
     /// Moho's stage A (CTaskStage::UserFrame over Entity::TaskTick): each entity in the walk's
     /// order steps; an attached one waits for its parent and follows it.

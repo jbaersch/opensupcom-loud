@@ -146,6 +146,9 @@ LayoutAxes layout_axes(const std::vector<FormationMember>& units, const Vector3&
     return {dmath::sin(heading), dmath::cos(heading), widest + 2};
 }
 
+// A direct-fire unit under this share of its group's toughest stands in the middle row.
+constexpr f32 kLightDurabilityShare = 0.5f;
+
 std::vector<FormationSlot> plan_role_slots(const std::vector<FormationMember>& units,
                                           const map::Terrain* terrain, std::string_view name,
                                           const Vector3& target, std::optional<f32> facing) {
@@ -158,7 +161,7 @@ std::vector<FormationSlot> plan_role_slots(const std::vector<FormationMember>& u
         if (unit.role == FormationMember::Role::Front) toughest = std::max(toughest, unit.durability);
     }
     for (auto& unit : ordered) {
-        if (unit.role == FormationMember::Role::Front && unit.durability < 0.5f * toughest)
+        if (unit.role == FormationMember::Role::Front && unit.durability < kLightDurabilityShare * toughest)
             unit.role = FormationMember::Role::Mid;
     }
     std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
@@ -484,6 +487,39 @@ u32 SimState::formation_threat_for(const Unit& unit, const Weapon& weapon) const
     return 0;
 }
 
+f32 SimState::threat_turn(const std::vector<Unit*>& members, const Vector3& end) const {
+    f32 reach = 0;
+    for (const Unit* member : members) {
+        const auto& order = member->command_queue().front();
+        // A heading the player dragged is kept.
+        if (order.has_facing) return 0;
+        reach = std::max(reach, formation_member(*member, member->position()).weapon_range);
+    }
+    const Unit& lead = *members.front();
+    const Unit* nearest = nullptr;
+    f32 nearest_distance = reach;
+    entity_registry_.visit_units_in_radius(end.x, end.z, reach, [&](const Entity& entity) {
+        const auto& other = static_cast<const Unit&>(entity);
+        if (other.destroyed() || other.is_dying() || other.is_air_unit() ||
+            other.is_being_built() || other.parent_entity_id() != 0 ||
+            !is_enemy(lead.army(), other.army()) ||
+            !(recon_of(other, static_cast<u32>(lead.army())) & (kReconLOS | kReconOmni)) ||
+            std::none_of(other.weapons().begin(), other.weapons().end(),
+                         [](const auto& weapon) { return weapon->enabled; })) return;
+        const f32 distance = flat_distance(end, other.position());
+        if (!nearest || distance < nearest_distance ||
+            (distance == nearest_distance && other.entity_id() < nearest->entity_id())) {
+            nearest = &other;
+            nearest_distance = distance;
+        }
+    });
+    if (!nearest) return 0;
+    const Vector3 at = nearest->position();
+    const f32 heading = members.front()->command_queue().front().facing;
+    const f32 bearing = dmath::atan2(at.x - end.x, at.z - end.z);
+    return std::remainder(bearing - heading, 6.283185307179586f);
+}
+
 void SimState::update_formation_marches() {
     role_drives_.clear();
     formation_sweep_reach_ = 0;
@@ -654,8 +690,18 @@ void SimState::update_formation_marches() {
         const f32 lead = std::min(limit, march.progress + spacing);
         const bool finishing = march.progress >= route.length();
         const Vector3 end = route.slot(route.length(), 0);
-        const auto final_target = [&](const Unit& unit) {
-            auto at = unit.command_queue().front().target_pos;
+        const auto final_target = [&](const Unit& unit, f32 turn) {
+            const auto& order = unit.command_queue().front();
+            auto at = order.target_pos;
+            if (turn != 0) {
+                // The same seat, its offset from the anchor turned toward the threat.
+                const f32 s = dmath::sin(turn), c = dmath::cos(turn);
+                const f32 x = order.slot_offset.x, z = order.slot_offset.z;
+                at.x = order.formation_center.x + x * c + z * s;
+                at.z = order.formation_center.z + z * c - x * s;
+                at = clamp_to_playable(at, unit.army());
+                if (no_rush_active()) at = clamp_to_no_rush(unit, at);
+            }
             at.x += end.x - destination.x;
             at.z += end.z - destination.z;
             return at;
@@ -674,9 +720,24 @@ void SimState::update_formation_marches() {
             return true;
         };
         if (finishing) {
+            if (!march.threat_chosen && !march.partial) {
+                march.threat_chosen = true;
+                march.threat_turn = threat_turn(members, end);
+                spdlog::debug("Formation threat tick={} order={} turn={:.3f}", tick_count_,
+                              members.front()->command_queue().front().command_id,
+                              march.threat_turn);
+            }
             if (!march.partial) {
                 for (const auto& seat : seats) {
-                    if (!add_slot(seat, end, final_target(*seat.unit))) break;
+                    if (!add_slot(seat, end, final_target(*seat.unit, march.threat_turn))) break;
+                }
+                if (final_slots.size() != seats.size() && march.threat_turn != 0) {
+                    // The turned layout does not fit: keep the ordered one.
+                    march.threat_turn = 0;
+                    final_slots.clear();
+                    for (const auto& seat : seats) {
+                        if (!add_slot(seat, end, final_target(*seat.unit, 0))) break;
+                    }
                 }
             }
             if (final_slots.size() != seats.size()) {

@@ -58,6 +58,8 @@ struct FormationMarch {
     bool column = false;
     bool replan = false;
     bool partial = false;
+    bool threat_chosen = false; ///< the end layout's facing was picked, once
+    f32 threat_turn = 0;        ///< its turn from the order's heading, toward the threat
 };
 using FormationMarchKey = std::tuple<u64, f32, f32>; // command and anchor
 

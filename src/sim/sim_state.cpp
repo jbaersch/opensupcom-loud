@@ -1520,7 +1520,8 @@ SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitComma
                     }
                     cmd.formation_center = anchor;
                     cmd.slot_offset = {cmd.target_pos.x - anchor.x, 0, cmd.target_pos.z - anchor.z};
-                    cmd.has_facing = true;
+                    // Kept as the player's own: a dragged heading is not turned later.
+                    cmd.has_facing = command.has_facing;
                     cmd.facing = heading;
                     if (u && spdlog::default_logger()->should_log(spdlog::level::debug)) {
                         const auto member = formation_member(*u, u->position());

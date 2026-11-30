@@ -582,6 +582,8 @@ SimState::ChecksumParts SimState::checksum_parts() const {
             armies.mix(march.column);
             armies.mix(march.replan);
             armies.mix(march.partial);
+            armies.mix(march.threat_chosen);
+            armies.mix_f32(march.threat_turn);
             armies.mix(march.route.size());
             for (const auto& point : march.route) mix_vec(armies, point);
             armies.mix(march.member_progress.size());

@@ -26,8 +26,9 @@ namespace osc::sim {
 namespace {
 
 constexpr char kMagic[8] = {'O', 'S', 'C', 'S', 'I', 'M', '0', '1'};
-// Version 86 marks direct formation waypoints in the navigator's end flag byte.
-constexpr u32 kVersion = 86;
+// Version 87 adds a role march's chosen end facing; 86 marks direct formation waypoints
+// in the navigator's end flag byte.
+constexpr u32 kVersion = 87;
                              // 4: jammers' fake blips (M215e); 5: intel handles (M215g);
                              // 6: weapons' lead physics;
                              // 7: unit cap costs, the army's cap exemption, build cap waits;
@@ -349,6 +350,8 @@ void StateIO::save(StateWriter& w, const SimState& sim) {
         w.b(march.column);
         w.b(march.replan);
         w.b(march.partial);
+        w.b(march.threat_chosen);
+        w.f32v(march.threat_turn);
         w.size(march.route.size());
         for (const auto& point : march.route) w.vec3(point);
         w.size(march.member_progress.size());
@@ -586,6 +589,10 @@ void StateIO::load(StateReader& r, SimState& sim) {
         march.column = r.b();
         march.replan = r.b();
         march.partial = r.b();
+        if (r.version() >= 87) {
+            march.threat_chosen = r.b();
+            march.threat_turn = r.f32v();
+        }
         const size_t points = r.size(12);
         if (points == 1) r.fail("a role formation route needs at least two points");
         march.route.reserve(points);
@@ -847,6 +854,7 @@ std::string load_sim_state(SimState& sim, const std::vector<u8>& bytes) {
     if (!r.ok() || std::memcmp(magic, kMagic, sizeof kMagic) != 0) return "not a sim snapshot";
     const u32 version = r.u32v();
     if (version < 84 || version > kVersion) return "a sim snapshot of another version";
+    r.set_version(version);
     StateIO::load(r, sim);
     r.tag("END.");
     if (r.ok() && !r.at_end()) r.fail("bytes after the snapshot");

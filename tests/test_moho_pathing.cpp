@@ -1009,6 +1009,65 @@ TEST_CASE("A role line puts the toughest direct-fire units in front of lighter o
     }
 }
 
+TEST_CASE("A role line ends facing a visible armed enemy unless a heading was dragged",
+          "[role-formations][formation]") {
+    const bool enemy = GENERATE(false, true);
+    const bool dragged = GENERATE(false, true);
+    CAPTURE(enemy, dragged);
+    World world(false);
+    auto& sim = world.sim;
+    sim.add_army("ARMY_2", "ARMY_2");
+    sim.build_intel_grids();
+    sim.set_fog_of_war("none");
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    std::vector<Unit*> group{world.make("tank", 25.5f, 30.5f), world.make("tank", 25.5f, 34.5f)};
+    for (auto* unit : group) {
+        unit->set_max_health(100000);
+        unit->set_health(100000);
+        auto gun = std::make_unique<osc::sim::Weapon>();
+        gun->max_range = 30;
+        gun->damage = 1;
+        unit->add_weapon(std::move(gun));
+    }
+    if (enemy) {
+        auto foe = std::make_unique<Unit>();
+        foe->set_army(1);
+        foe->set_immobile(true);
+        foe->set_position({75.5f, 10, 55.5f});
+        foe->set_max_health(100000);
+        foe->set_health(100000);
+        auto gun = std::make_unique<osc::sim::Weapon>();
+        gun->max_range = 30;
+        gun->damage = 1;
+        foe->add_weapon(std::move(gun));
+        sim.entity_registry().register_entity(std::move(foe));
+    }
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {75.5f, 10, 32.5f};
+    order.formation = osc::sim::kRoleLine;
+    if (dragged) {
+        order.has_facing = true;
+        order.facing = 1.5707963f; // east, the way it marches
+    }
+    sim.route_command({group[0]->entity_id(), group[1]->entity_id()}, order, true);
+    for (int tick = 0; tick < 900 && (!group[0]->command_queue().empty() ||
+                                      !group[1]->command_queue().empty()); ++tick) {
+        sim.tick();
+    }
+    const f32 dx = std::abs(group[0]->position().x - group[1]->position().x);
+    const f32 dz = std::abs(group[0]->position().z - group[1]->position().z);
+    CAPTURE(dx, dz);
+    CHECK(group[0]->command_queue().empty());
+    CHECK(group[1]->command_queue().empty());
+    // Marching east, the line stands north to south; facing the enemy to the south, east to west.
+    if (enemy && !dragged) CHECK(dx > dz);
+    else CHECK(dz > dx);
+}
+
 TEST_CASE("Formation sweeps keep the fractional path that enters a blocked cell",
           "[role-formations][formation]") {
     World world(false);
