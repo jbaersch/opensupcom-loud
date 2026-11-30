@@ -221,6 +221,9 @@ public:
     /// `at` is within its HeadingArcRange about HeadingArcCenter from the
     /// unit's facing (always, with a range of 180 or more).
     bool in_heading_arc(const Unit& owner, const Vector3& at) const;
+    /// A shot that flies free (not a beam, not a guided missile) would strike
+    /// the ground between the unit and `at` on its arc.
+    bool terrain_blocks_shot(const Unit& owner, const Vector3& at, const SimState* sim) const;
     /// The target is within MaxRadius (it may be tracked from farther) and
     /// outside MinRadius, horizontally.
     bool in_firing_range(const Unit& owner, const Entity& target) const;

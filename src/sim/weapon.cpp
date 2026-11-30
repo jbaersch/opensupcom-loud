@@ -3,6 +3,7 @@
 #include "sim/projectile_script.hpp"
 #include "core/dmath.hpp"
 #include "core/test_status.hpp"
+#include "map/heightmap.hpp"
 #include "map/terrain.hpp"
 #include "sim/air_combat.hpp"
 #include "sim/bone_data.hpp"
@@ -624,7 +625,8 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
     if (target_entity_id != 0) {
         const Entity* target = registry.find(target_entity_id);
         const bool in_reach = !(flier && target_entity_id == ordered);
-        if (!target || !can_target(owner, *target, sim, in_reach)) {
+        if (!target || !can_target(owner, *target, sim, in_reach) ||
+            (target_entity_id != ordered && terrain_blocks_shot(owner, target->position(), sim))) {
             target_entity_id = 0;
             automatic_target = false;
         }
@@ -701,6 +703,9 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
         const bool better_priority = priority < best_priority ||
             (priority == best_priority && (better_arc || (in_arc == best_in_arc && closer)));
         if (best_id == 0 || (in_range != best_in_range ? in_range : better_priority)) {
+            // One the ground shields from its shots is left alone: the unit
+            // would fire into the slope.
+            if (!e->is_projectile() && terrain_blocks_shot(owner, e->position(), sim)) return;
             best_id = id;
             best_priority = priority;
             best_in_arc = in_arc;
@@ -753,6 +758,18 @@ bool Weapon::in_heading_arc(const Unit& owner, const Vector3& at) const {
     while (off > 3.14159265f) off -= 6.28318531f;
     while (off < -3.14159265f) off += 6.28318531f;
     return std::fabs(off) <= heading_arc_range * kDegToRad;
+}
+
+bool Weapon::terrain_blocks_shot(const Unit& owner, const Vector3& at, const SimState* sim) const {
+    if (!sim || !sim->terrain() || beam || targets_projectiles || muzzle_velocity <= 0 ||
+        !projectile_physics || projectile_physics->track_target)
+        return false;
+    const map::ShotArc arc = ballistic_arc == Arc::Low    ? map::ShotArc::Low
+                             : ballistic_arc == Arc::High ? map::ShotArc::High
+                                                          : map::ShotArc::Straight;
+    const Vector3& from = owner.position();
+    return map::terrain_blocks_shot(sim->terrain()->heightmap(), from.x, from.y, from.z, at.x,
+                                    at.y, at.z, arc);
 }
 
 bool Weapon::can_attack_ground(const Vector3& at, const map::Terrain* terrain) const {
