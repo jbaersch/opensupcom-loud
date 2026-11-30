@@ -63,6 +63,12 @@ bool can_answer(const Unit& unit, const Entity& attacker, const SimState& sim) {
     });
 }
 
+// A player's units react to fire, and so does any unit with no order at all: an
+// AI's pooled unit would otherwise stand where it is shot at out of its own reach.
+bool reacts_to_fire(const Unit& unit, const SimState& sim) {
+    return sim.army_has_player(unit.army()) || unit.command_queue().empty();
+}
+
 bool can_seek_cover(const Unit& unit) {
     return unit.is_mobile() && !unit.immobile() && !unit.is_air_unit() &&
            !unit.is_cloaked() && unit.fire_state() != 2;
@@ -194,7 +200,7 @@ void Unit::observe_player_order(const UnitCommand& command, u32 tick, bool repla
 }
 
 void Unit::observe_combat_hit(const Entity& attacker, f32 loss, const SimState& sim) {
-    if (!sim.combat_reactions_enabled() || !sim.army_has_player(army()) ||
+    if (!sim.combat_reactions_enabled() || !reacts_to_fire(*this, sim) ||
         !sim.is_enemy(army(), attacker.army()) || !combat_unit(*this) || loss <= 0 ||
         insistence_.count >= kFirmRepeats) {
         return;
@@ -241,7 +247,7 @@ bool Unit::tick_combat_reaction(SimContext& ctx) {
         return false;
     };
     const u32 now = ctx.sim->tick_count();
-    if (!ctx.sim->army_has_player(army()) || !combat_unit(*this) ||
+    if (!reacts_to_fire(*this, *ctx.sim) || !combat_unit(*this) ||
         insistence_.count >= kFirmRepeats || now - reaction_.started >= kReactionLimit) {
         return finish();
     }

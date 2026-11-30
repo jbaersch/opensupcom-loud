@@ -937,6 +937,51 @@ TEST_CASE("Take Cover keeps the move queued and resumes after the fire stops",
     CHECK(tank->position().x > 65);
 }
 
+TEST_CASE("An idle AI unit takes cover from fire it cannot answer, one with an order does not",
+          "[bar-tactics]") {
+    const bool ordered = GENERATE(false, true);
+    CAPTURE(ordered);
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    flat(sim);
+    two_armies(sim);
+    sim.build_intel_grids();
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComCombatReactions", true);
+    sim.set_game_setup(std::move(setup));
+
+    Unit* tank = walker(sim, 35, 11);
+    tank->set_army(1);
+    tank->set_motion_type("RULEUMT_Land");
+    tank->set_max_health(1000);
+    tank->set_health(1000);
+    auto gun = std::make_unique<osc::sim::Weapon>();
+    gun->max_range = 5;
+    gun->damage = 1;
+    tank->add_weapon(std::move(gun));
+    Unit* far = still(sim, 0, 61, 11);
+    Unit* provider = still(sim, 1, 25, 11);
+    auto shield = std::make_unique<osc::sim::Shield>();
+    shield->owner_id = provider->entity_id();
+    shield->size = 8;
+    shield->is_on = true;
+    provider->set_shield_entity_id(sim.entity_registry().register_entity(std::move(shield)));
+    if (ordered) {
+        osc::sim::UnitCommand hold;
+        hold.type = CommandType::Move;
+        hold.target_pos = {35, 0, 11};
+        hold.command_id = 31;
+        tank->push_command(hold, true);
+    }
+    tank->observe_combat_hit(*far, 25, sim);
+    tank->observe_combat_hit(*far, 25, sim);
+    for (int i = 0; i < 55; ++i) sim.tick();
+    if (ordered) CHECK(tank->position().x > 32);
+    else CHECK(tank->position().x < 32);
+}
+
 TEST_CASE("A role group covers its retreating member without abandoning the shared move",
           "[bar-tactics][formation]") {
     LuaGuard g;
