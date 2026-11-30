@@ -673,6 +673,31 @@ bool Unit::nav_update(f32 speed_cap) {
     return navigator_.busy();
 }
 
+void Unit::note_nav_progress(SimContext& ctx) {
+    constexpr u32 kStallLogTicks = 100;
+    if (!ctx.sim || !navigator_.busy()) {
+        nav_stall_tick_ = 0;
+        return;
+    }
+    const Vector3 at = pending_position();
+    const u32 tick = ctx.sim->tick_count();
+    const f32 dx = at.x - nav_stall_at_.x, dz = at.z - nav_stall_at_.z;
+    if (nav_stall_tick_ == 0 || dx * dx + dz * dz > 1.0f) {
+        nav_stall_at_ = at;
+        nav_stall_tick_ = tick;
+        return;
+    }
+    if (tick == nav_stall_tick_ || (tick - nav_stall_tick_) % kStallLogTicks != 0) return;
+    spdlog::debug("Move stalled tick={} army={} unit={} blueprint={} for={} at=({:.1f},{:.1f}) "
+                  "goal=({:.1f},{:.1f}) status={} moho={} holding={} formation={} yield={} "
+                  "speed={:.2f} fits_here={}",
+                  tick, army(), entity_id(), blueprint_id(), tick - nav_stall_tick_, at.x, at.z,
+                  navigator_.goal().x, navigator_.goal().z, static_cast<int>(navigator_.status()),
+                  navigator_.moho_active(), navigator_.holding(),
+                  ctx.sim->formation_drive(entity_id()) != nullptr, formation_yield_for_,
+                  nav_speed_, ctx.sim->footprint_fits_at(footprint(), at.x, at.z));
+}
+
 bool Unit::nav_step(f64 dt, SimContext& ctx) {
     const auto* terrain = ctx.terrain;
     standoff_order_ = 0;
@@ -692,6 +717,7 @@ bool Unit::nav_step(f64 dt, SimContext& ctx) {
     }
     navigator_.update(*this, nav_speed_, dt, terrain);
     navigator_.set_ended(!navigator_.busy());
+    note_nav_progress(ctx);
 
     // A sub under the surface, or on its way, keeps its depth as it moves
     // (the ground navigator put it on the surface; see tick_dive).

@@ -1529,6 +1529,8 @@ private:
     /// while the move goes on, as the last motion step left it.
     bool nav_update(f32 speed_cap = 0);
     bool nav_step(f64 dt, SimContext& ctx);
+    /// Logs a move that has gone nowhere for a while, with what holds it.
+    void note_nav_progress(SimContext& ctx);
     bool holds_standoff(f64 dt, const SimContext& ctx) const;
     void set_course(const AirCourse& course);
     /// Moho's one CalcMove* a tick: the course its orders set, else its navigator's step.
@@ -2070,6 +2072,8 @@ private:
     bool nav_requested_ = false;
     AirCourse course_;
     f32 nav_speed_ = 0;
+    Vector3 nav_stall_at_{}; // where the move under way last made headway
+    u32 nav_stall_tick_ = 0; // and when (0: none yet)
     u32 formation_yield_for_ = 0;
     u32 formation_yield_order_ = 0;
     struct Insistence {
