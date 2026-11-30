@@ -522,6 +522,10 @@ public:
 
     void set_human_input_active(bool on) { human_input_active_ = on; }
     bool human_input_active() const { return human_input_active_; }
+    /// The surface layout the local player last chose (a role formation), stamped on
+    /// each player move that names none. Local UI state: the stamped order is what
+    /// replays and networked peers receive, so it is neither saved nor checksummed.
+    void set_player_formation(std::string name) { player_formation_ = std::move(name); }
 
     /// Route an order for `unit_ids`. In multiplayer, local human orders (those
     /// issued while human input is active) go to the network sink to be
@@ -1210,6 +1214,7 @@ private:
     LocalCommandSink local_command_sink_;   // set → networked multiplayer
     LocalCallbackSink local_callback_sink_; // set → networked multiplayer
     bool human_input_active_ = false;        // raised around local human input
+    std::string player_formation_;           // local player's chosen role layout
     Replay recorded_replay_;
     bool recording_ = false;
     bool playback_ = false;

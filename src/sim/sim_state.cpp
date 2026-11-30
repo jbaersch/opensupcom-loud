@@ -1430,7 +1430,8 @@ void SimState::route_player_command(const std::vector<u32>& unit_ids, const Unit
             player_order.formation.empty() &&
             (player_order.type == CommandType::Move ||
              player_order.type == CommandType::AggressiveMove)) {
-            player_order.formation = kRoleLine;
+            player_order.formation =
+                is_role_formation(player_formation_) ? player_formation_ : std::string(kRoleLine);
             player_order.form_move = true;
         }
         route_command(others, player_order, clear_existing);

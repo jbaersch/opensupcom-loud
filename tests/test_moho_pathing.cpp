@@ -948,6 +948,36 @@ TEST_CASE("A solo player's move ends beside a fixed ally that holds its destinat
     CHECK(fixed->position().x == 60.5f);
 }
 
+TEST_CASE("A player move without a named layout keeps the layout the player chose",
+          "[role-formations][formation]") {
+    const std::string chosen = GENERATE(std::string(osc::sim::kRoleLine),
+                                        std::string(osc::sim::kRoleBox),
+                                        std::string(osc::sim::kRoleColumn));
+    CAPTURE(chosen);
+    World world(false);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    auto* first = world.make("tank", 25.5f, 30.5f);
+    auto* second = world.make("tank", 25.5f, 34.5f);
+    sim.set_player_formation(chosen);
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {75.5f, 10, 32.5f};
+    sim.set_human_input_active(true);
+    sim.route_player_command({first->entity_id(), second->entity_id()}, order, true);
+    sim.set_human_input_active(false);
+    sim.tick();
+    for (const auto* member : {first, second}) {
+        REQUIRE_FALSE(member->command_queue().empty());
+        CHECK(member->command_queue().front().formation == chosen);
+    }
+}
+
 TEST_CASE("Formation sweeps keep the fractional path that enters a blocked cell",
           "[role-formations][formation]") {
     World world(false);

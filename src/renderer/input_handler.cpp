@@ -292,7 +292,9 @@ void InputHandler::update(Renderer& renderer, sim::SimState& sim, f64 dt,
         if (rmb_down) rmb_on_ui_ = over_ui;
     }
     if (lmb_down && formation_) {
-        cycle_formation();
+        if (cycle_formation() && sim::is_role_formation(formation_->script)) {
+            sim.set_player_formation(formation_->script);
+        }
         lmb_on_ui_ = true;
     }
     lmb_raw_prev_ = lmb_raw;
@@ -1157,7 +1159,8 @@ std::vector<IssuedCommand> InputHandler::issue_right_orders(
         sim::UnitCommand cmd = order;
         if (formation && cmd.type == sim::CommandType::Move && formation->units.size() > 1) {
             cmd.formation = formation->script;
-            cmd.has_facing = true;
+            // A role layout turns to its route unless the player dragged a heading.
+            cmd.has_facing = formation->settled() || !sim::is_role_formation(cmd.formation);
             cmd.facing = formation->facing;
             cmd.form_move = formation->settled() || sim::is_role_formation(cmd.formation);
         }
