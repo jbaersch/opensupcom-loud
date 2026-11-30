@@ -125,15 +125,37 @@ INSERT_BEFORE = {
 """,
 }
 
+# LOUD 8.25, /lua/AI/AIBuilders/Loud_AI_Factory_Land_Builders.lua. Once the
+# army owns a tier 3 land factory its tier 1 bots and tanks stop: the factories
+# that can make better units are not left to the old ones' output.
+BUILDERS_SHA256 = "ae6f9603a5a10e3da095cba1fb089bba73445f11ea7d007fd83329b824750f5b"
+BUILDERS_INSERT_BEFORE = {
+    137: """
+            { UCBC, 'HaveLessThanUnitsWithCategory', { 1, FACTORY * LAND * TECH3 }},
+""",
+    156: """
+            { UCBC, 'HaveLessThanUnitsWithCategory', { 1, FACTORY * LAND * TECH3 }},
+""",
+}
 
-def patch_land_force(source: bytes) -> bytes:
-    if hashlib.sha256(source).hexdigest() != PLATOON_SHA256:
-        raise ValueError("This LOUD installation uses a different lua/platoon.lua")
+
+def insert_lines(source: bytes, sha256: str, inserts: dict[int, str], name: str) -> bytes:
+    if hashlib.sha256(source).hexdigest() != sha256:
+        raise ValueError(f"This LOUD installation uses a different {name}")
     chunks = source.splitlines(keepends=True)
-    for line, extra in sorted(INSERT_BEFORE.items(), reverse=True):
+    for line, extra in sorted(inserts.items(), reverse=True):
         newline = b"\r\n" if chunks[line - 1].endswith(b"\r\n") else b"\n"
         chunks.insert(line - 1, extra.encode().replace(b"\n", newline))
     return b"".join(chunks)
+
+
+def patch_land_force(source: bytes) -> bytes:
+    return insert_lines(source, PLATOON_SHA256, INSERT_BEFORE, "lua/platoon.lua")
+
+
+def patch_land_builders(source: bytes) -> bytes:
+    return insert_lines(source, BUILDERS_SHA256, BUILDERS_INSERT_BEFORE,
+                        "lua/AI/AIBuilders/Loud_AI_Factory_Land_Builders.lua")
 
 
 def write_file(path: Path, data: bytes) -> None:
@@ -160,9 +182,12 @@ def main() -> None:
 
     with ZipFile(fa_path / "LOUD/gamedata/lua.scd") as archive:
         platoon = patch_land_force(archive.read("lua/platoon.lua"))
+        builders = patch_land_builders(
+            archive.read("lua/AI/AIBuilders/Loud_AI_Factory_Land_Builders.lua"))
     source = Path(__file__).resolve().parent
     layer = output / "overlay/lua"
     write_file(layer / "platoon.lua", platoon)
+    write_file(layer / "AI/AIBuilders/Loud_AI_Factory_Land_Builders.lua", builders)
     write_file(layer / "opensupcom_loud_rally.lua", (source / "rally.lua").read_bytes())
     write_file(output / "init.lua", (source / "init.lua").read_bytes())
 
