@@ -897,6 +897,32 @@ TEST_CASE("A drag formation's scripts are formations.lua's air or surface ones",
     lua_close(L);
 }
 
+TEST_CASE("A role line seats each unit in the order it already stands across the line",
+          "[order_edit][formation]") {
+    // Ids run against the units' places: the unit standing west has the
+    // highest id. By id it would cross all the others to reach its seat.
+    std::vector<osc::sim::FormationMember> units;
+    for (osc::u32 i = 0; i < 4; ++i) {
+        osc::sim::FormationMember u;
+        u.id = 10 + i;
+        u.position = {40.0f - 4.0f * static_cast<osc::f32>(i), 0, 10};
+        u.size = 1.0f;
+        units.push_back(u);
+    }
+    const auto slots = osc::sim::plan_formation(
+        nullptr, units, [](lua_State*, const osc::sim::FormationMember&) {}, nullptr,
+        std::string(osc::sim::kRoleLine), {40, 0, 60}, 0.0f);
+    REQUIRE(slots.size() == 4);
+    std::vector<std::pair<osc::f32, osc::u32>> by_x;
+    for (const auto& s : slots) by_x.emplace_back(s.position.x, s.unit_id);
+    std::sort(by_x.begin(), by_x.end());
+    // West to east: ids 13, 12, 11, 10, the order they stand.
+    CHECK(by_x[0].second == 13);
+    CHECK(by_x[1].second == 12);
+    CHECK(by_x[2].second == 11);
+    CHECK(by_x[3].second == 10);
+}
+
 TEST_CASE("A settled drag formation shows each unit's ghost in its slot, facing the drag",
           "[order_edit][input][formation]") {
     World w;

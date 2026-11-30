@@ -185,6 +185,16 @@ std::vector<FormationSlot> plan_role_slots(const std::vector<FormationMember>& u
         const auto [first, end] = rows[row];
         const f32 along = 0.5f * static_cast<f32>(rows.size() - 1) - static_cast<f32>(row);
         const f32 middle = 0.5f * static_cast<f32>(end - first - 1);
+        // Seats across the row go in the order the units already stand
+        // across it (the layout's across axis), so a unit never has to
+        // cross its neighbours to reach its seat.
+        std::sort(ordered.begin() + static_cast<std::ptrdiff_t>(first),
+                  ordered.begin() + static_cast<std::ptrdiff_t>(end),
+                  [&](const auto& a, const auto& b) {
+                      const f32 la = -axes.fz * a.position.x + axes.fx * a.position.z;
+                      const f32 lb = -axes.fz * b.position.x + axes.fx * b.position.z;
+                      return la != lb ? la < lb : a.id < b.id;
+                  });
         for (size_t i = first; i < end; ++i) {
             const f32 across = static_cast<f32>(i - first) - middle;
             out.push_back({ordered[i].id, axes.point(terrain, target, across, along)});
