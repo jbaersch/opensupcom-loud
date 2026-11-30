@@ -591,6 +591,12 @@ SimState::ChecksumParts SimState::checksum_parts() const {
                 armies.mix(member);
                 armies.mix_f32(progress);
             }
+            armies.mix(march.member_stall.size());
+            for (const auto& [member, stall] : march.member_stall) {
+                armies.mix(member);
+                mix_vec(armies, stall.at);
+                armies.mix(stall.since);
+            }
         }
     }
     for (const auto& a : armies_) mix_army(armies, *a);

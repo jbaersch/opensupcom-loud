@@ -308,6 +308,8 @@ FormationRoutePlan plan_formation_route(SimState& sim, const std::vector<Unit*>&
 }
 
 constexpr f32 kMarchArrivalTolerance = 0.6f;
+// A member that gains no metre in this long no longer holds the march back.
+constexpr u32 kMarchStallTicks = static_cast<u32>(5.0 / SimState::SECONDS_PER_TICK);
 constexpr u32 kContactLogInterval = static_cast<u32>(3 / SimState::SECONDS_PER_TICK);
 
 bool role_move(const UnitCommand& order) {
@@ -682,6 +684,17 @@ void SimState::update_formation_marches() {
                 }
             }
             tracked->second = progress;
+            auto& stall = march.member_stall[seat.unit->entity_id()];
+            if (stall.since == 0 || flat_distance(at, stall.at) > 1.0f) {
+                stall.at = at;
+                stall.since = tick_count_;
+            }
+            if (tick_count_ - stall.since >= kMarchStallTicks &&
+                progress - seat.along < march.progress - spacing) {
+                // Boxed in behind its seat: it catches up on its own.
+                assembling.insert(seat.unit->entity_id());
+                continue;
+            }
             if (progress - seat.along < slowest) slowest_unit = seat.unit->entity_id();
             slowest = std::min(slowest, progress - seat.along);
             slowest_seated = std::min(slowest_seated, progress - seat.along);

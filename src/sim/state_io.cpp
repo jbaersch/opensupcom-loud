@@ -28,7 +28,7 @@ namespace {
 constexpr char kMagic[8] = {'O', 'S', 'C', 'S', 'I', 'M', '0', '1'};
 // Version 87 adds a role march's chosen end facing; 86 marks direct formation waypoints
 // in the navigator's end flag byte.
-constexpr u32 kVersion = 87;
+constexpr u32 kVersion = 88;
                              // 4: jammers' fake blips (M215e); 5: intel handles (M215g);
                              // 6: weapons' lead physics;
                              // 7: unit cap costs, the army's cap exemption, build cap waits;
@@ -359,6 +359,12 @@ void StateIO::save(StateWriter& w, const SimState& sim) {
             w.u32v(member);
             w.f32v(progress);
         }
+        w.size(march.member_stall.size());
+        for (const auto& [member, stall] : march.member_stall) {
+            w.u32v(member);
+            w.vec3(stall.at);
+            w.u32v(stall.since);
+        }
     }
     w.i32v(sim.paused_by_);
     w.u32v(sim.pause_serial_);
@@ -601,6 +607,15 @@ void StateIO::load(StateReader& r, SimState& sim) {
         for (size_t member = 0; member < members; ++member) {
             const u32 id = r.u32v();
             march.member_progress[id] = r.f32v();
+        }
+        if (r.version() >= 88) {
+            const size_t stalls = r.size(20);
+            for (size_t stall = 0; stall < stalls; ++stall) {
+                const u32 id = r.u32v();
+                auto& entry = march.member_stall[id];
+                entry.at = r.vec3();
+                entry.since = r.u32v();
+            }
         }
     }
     sim.paused_by_ = r.i32v();

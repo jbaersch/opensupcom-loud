@@ -50,9 +50,16 @@ FormationMember formation_member(const Unit& unit, const Vector3& position);
 bool formation_segment_clear(SimState& sim, const Unit& unit, const Vector3& from,
                              const Vector3& to);
 
+/// Where a member last made headway, and since when.
+struct MarchStall {
+    Vector3 at;
+    u32 since = 0;
+};
+
 struct FormationMarch {
     std::vector<Vector3> route;
     std::map<u32, f32> member_progress;
+    std::map<u32, MarchStall> member_stall;
     f32 progress = 0;
     u32 retry_tick = 0;
     bool column = false;
