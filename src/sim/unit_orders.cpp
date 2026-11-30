@@ -64,6 +64,8 @@ f32 blueprint_economy_number(lua_State* L, const std::string& bp_id, const char*
 /// trying again: Moho's tasks return 10 there (a task waits 9 ticks and runs
 /// on the 10th), the brain hearing OnUnitCapLimitReached at each try at the cap.
 constexpr i32 kTaskRetryTicks = 10;
+// How long a factory waits for a unit it built to leave its skirt before it goes on.
+constexpr i32 kDoorClearTicks = static_cast<i32>(30 / SimState::SECONDS_PER_TICK);
 
 bool station_assist_enabled(const Unit& station) {
     static const CategoryName kStationAssistPod{"STATIONASSISTPOD"};
@@ -1252,6 +1254,7 @@ OrderStep Unit::order_build_in_place(UnitCommand& cmd, f64 dt, SimContext& ctx, 
     // off (holds_for_rolloff), and only then goes on to its next.
     if (cmd.rolloff_wait > 0) {
         if (holds_for_rolloff(cmd.rolloff_wait)) return OrderStep::Hold;
+        if (holds_for_door(cmd, ctx)) return OrderStep::Hold;
         return end_factory_build_order(cmd);
     }
     if (build_target_id_ == 0) {
@@ -1332,6 +1335,61 @@ bool Unit::holds_for_rolloff(i32& wait) const {
         return true;
     }
     return false;
+}
+
+bool Unit::holds_for_door(UnitCommand& cmd, SimContext& ctx) {
+    // The next unit starts once the last one is out of the skirt or moving out: a
+    // heavy unit the script's roll-off timer let go of while it stood still would
+    // otherwise block the door for the one behind it. A unit that stands there idle is sent
+    // out; the wait is bounded, so an unreachable exit never stops the queue.
+    // A player's factory only: the AI's own queues and platoons keep their pace.
+    if (!ctx.sim || !ctx.sim->army_has_player(army())) return false;
+    const f32 x0 = position().x - footprint_size_x() * 0.5f + skirt_offset_x();
+    const f32 z0 = position().z - footprint_size_z() * 0.5f + skirt_offset_z();
+    const f32 cx = x0 + skirt_size_x() * 0.5f, cz = z0 + skirt_size_z() * 0.5f;
+    const f32 hx = skirt_size_x() * 0.5f, hz = skirt_size_z() * 0.5f;
+    Unit* inside = nullptr;
+    ctx.registry.visit_units_in_radius(cx, cz, std::max(hx, hz) * 1.5f + 4.0f,
+        [&](const Entity& entity) {
+            auto& other = const_cast<Unit&>(static_cast<const Unit&>(entity));
+            const f32 reach = other.separation_radius();
+            if (inside || other.creator_id() != entity_id() || other.destroyed() ||
+                other.is_dying() || other.is_being_built() || !other.is_mobile() ||
+                other.is_air_unit() || other.transport_id() != 0 || other.moved_last_tick()) return;
+            const f32 dx = std::abs(other.position().x - cx), dz = std::abs(other.position().z - cz);
+            if (dx < hx + reach && dz < hz + reach) inside = &other;
+        });
+    if (!inside) {
+        cmd.task_wait = 0;
+        return false;
+    }
+    if (cmd.task_wait <= 0) cmd.task_wait = kDoorClearTicks;
+    if (--cmd.task_wait <= 0) {
+        spdlog::debug("Factory {} door: unit {} still inside, going on", entity_id(),
+                      inside->entity_id());
+        return false;
+    }
+    // Only one with nothing to do: an engineer at work, or any unit the AI or a player
+    // is steering, keeps its own task.
+    if (inside->command_queue().empty() && !inside->navigator().busy() && !inside->busy() &&
+        !inside->is_building() &&
+        (ctx.sim->tick_count() + entity_id()) % kTaskRetryTicks == 0) {
+        // Out along the way it stands from the door's centre, past the skirt's edge.
+        f32 ux = inside->position().x - cx, uz = inside->position().z - cz;
+        const f32 length = std::sqrt(ux * ux + uz * uz);
+        if (length < 1e-3f) { ux = 0; uz = 1; }
+        else { ux /= length; uz /= length; }
+        const f32 edge = std::min(ux != 0 ? hx / std::abs(ux) : 1e9f,
+                                  uz != 0 ? hz / std::abs(uz) : 1e9f);
+        const f32 out = edge + inside->separation_radius() + 1.5f;
+        UnitCommand away;
+        away.type = CommandType::Move;
+        away.target_pos = {cx + ux * out, inside->position().y, cz + uz * out};
+        inside->push_command(away, true);
+        spdlog::debug("Factory {} door: unit {} sent out to ({:.1f},{:.1f})", entity_id(),
+                      inside->entity_id(), away.target_pos.x, away.target_pos.z);
+    }
+    return true;
 }
 
 OrderStep Unit::end_factory_build_order(UnitCommand& cmd) {

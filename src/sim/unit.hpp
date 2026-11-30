@@ -1600,6 +1600,9 @@ private:
     /// Whether a factory whose unit is built still holds for the roll-off,
     /// counting `wait` down (see the definition).
     bool holds_for_rolloff(i32& wait) const;
+    /// Whether a factory whose roll-off is over still holds its next order because
+    /// a unit it built stands in its skirt (see the definition).
+    bool holds_for_door(UnitCommand& cmd, SimContext& ctx);
     /// Whether a task the unit cap or a pause stopped still waits, counting
     /// its task_wait down (it tries again once that runs out).
     static bool waits_out_task(UnitCommand& cmd);

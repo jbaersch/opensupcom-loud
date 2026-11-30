@@ -1068,6 +1068,40 @@ TEST_CASE("A role line ends facing a visible armed enemy unless a heading was dr
     else CHECK(dz > dx);
 }
 
+TEST_CASE("A factory holds its next order until the unit it built has left its skirt",
+          "[factory][rolloff]") {
+    const bool moho = GENERATE(false, true);
+    CAPTURE(moho);
+    World world(moho);
+    auto& sim = world.sim;
+    sim.set_victory_condition("sandbox");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    auto* factory = world.make("tank", 40.5f, 40.5f);
+    factory->set_immobile(true);
+    factory->set_skirt(8, 8, -3.5f, -3.5f); // x and z 36.5 to 44.5
+    auto* built = world.make("tank", 41.5f, 41.5f);
+    built->set_creator_id(factory->entity_id());
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::BuildFactory;
+    order.command_id = 77;
+    order.rolloff_wait = 1;
+    factory->push_command(order, true);
+    REQUIRE_FALSE(factory->command_queue().empty());
+    bool held_inside = false;
+    for (int tick = 0; tick < 900 && !factory->command_queue().empty(); ++tick) {
+        sim.tick();
+        const auto at = built->position();
+        const bool inside = at.x < 44.5f && at.z < 44.5f && at.x > 36.5f && at.z > 36.5f;
+        if (inside && !factory->command_queue().empty()) held_inside = true;
+        if (factory->command_queue().empty()) CHECK_FALSE(inside);
+    }
+    CHECK(held_inside);
+    CHECK(factory->command_queue().empty());
+    const auto at = built->position();
+    CHECK((at.x >= 44.5f || at.z >= 44.5f || at.x <= 36.5f || at.z <= 36.5f));
+}
+
 TEST_CASE("Formation sweeps keep the fractional path that enters a blocked cell",
           "[role-formations][formation]") {
     World world(false);
