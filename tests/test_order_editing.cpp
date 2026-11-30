@@ -835,6 +835,38 @@ TEST_CASE("A quick Role Line keeps the slowest surface pace and puts support beh
     CHECK(support_slot.z < heavy_slot.z);
 }
 
+TEST_CASE("A selected squad's slots stay shown after its formed order, tinted by class",
+          "[role-formations][input][formation]") {
+    World w;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    w.sim->set_game_setup(std::move(setup));
+    Unit& light = w.walker(10, 10);
+    Unit& heavy = w.walker(14, 10);
+    Unit& support = w.walker(12, 7);
+    support.add_category("ENGINEER");
+    for (auto* member : {&light, &heavy, &support}) member->set_motion_type("RULEUMT_Land");
+    UnitCommand order;
+    order.type = CommandType::Move;
+    order.formation = osc::sim::kRoleLine;
+    order.target_pos = {60, 0, 60};
+    order.has_facing = true;
+    order.form_move = false;
+    w.sim->route_command({support.entity_id(), heavy.entity_id(), light.entity_id()}, order, true);
+    auto input = formation_input({light.entity_id(), heavy.entity_id(), support.entity_id()});
+    const auto& ghosts = input.formation_ghosts(*w.sim);
+    REQUIRE(ghosts.size() == 3);
+    int supporters = 0;
+    for (const auto& ghost : ghosts) {
+        supporters += ghost.role == osc::sim::FormationMember::Role::Support;
+    }
+    CHECK(supporters == 1);
+    // Nothing is drawn once the squad has no formed order.
+    auto idle = formation_input({light.entity_id()});
+    light.clear_commands("test");
+    CHECK(idle.formation_ghosts(*w.sim).empty());
+}
+
 TEST_CASE("A left press in a drag formation takes the next script, from then on",
           "[order_edit][input][formation]") {
     World w;

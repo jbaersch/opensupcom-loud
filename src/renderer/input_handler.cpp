@@ -1302,6 +1302,22 @@ const std::vector<FormationGhost>& InputHandler::formation_ghosts(const sim::Sim
     if (!formation_ || !formation_->settled() || !mode_hooks_.formation_slots) {
         formation_ghosts_.clear();
         formation_ghosts_for_.reset();
+        // No drag: the slots of the selected units' formed orders, until
+        // each unit stands in its own.
+        for (const u32 id : selected_) {
+            const sim::Entity* e = sim.entity_registry().find(id);
+            if (!e || e->destroyed() || !e->is_unit()) continue;
+            const auto& unit = static_cast<const sim::Unit&>(*e);
+            if (unit.command_queue().empty()) continue;
+            const sim::UnitCommand& order = unit.command_queue().front();
+            if (!order.formed || order.formation.empty()) continue;
+            const sim::Vector3 at = view_.position(unit);
+            const f32 dx = order.target_pos.x - at.x, dz = order.target_pos.z - at.z;
+            if (dx * dx + dz * dz < 2.25f) continue;
+            formation_ghosts_.push_back({unit.blueprint_id(), order.target_pos,
+                                         order.has_facing ? order.facing : 0.0f,
+                                         sim::formation_member(unit, at).role});
+        }
         return formation_ghosts_;
     }
     const std::pair<std::string, f32> key{formation_->script, formation_->facing};
@@ -1328,7 +1344,9 @@ const std::vector<FormationGhost>& InputHandler::formation_ghosts(const sim::Sim
              members, formation_->script, formation_->at, formation_->facing)) {
         const sim::Entity* e = sim.entity_registry().find(slot.unit_id);
         if (e) {
-            formation_ghosts_.push_back({e->blueprint_id(), slot.position, formation_->facing});
+            const sim::Unit& unit = static_cast<const sim::Unit&>(*e);
+            formation_ghosts_.push_back({e->blueprint_id(), slot.position, formation_->facing,
+                                         sim::formation_member(unit, slot.position).role});
         }
     }
     return formation_ghosts_;
