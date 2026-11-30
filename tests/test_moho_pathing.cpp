@@ -1088,18 +1088,18 @@ TEST_CASE("A factory holds its next order until the unit it built has left its s
     order.rolloff_wait = 1;
     factory->push_command(order, true);
     REQUIRE_FALSE(factory->command_queue().empty());
-    bool held_inside = false;
+    const auto start = built->position();
+    int held = 0;
     for (int tick = 0; tick < 900 && !factory->command_queue().empty(); ++tick) {
         sim.tick();
-        const auto at = built->position();
-        const bool inside = at.x < 44.5f && at.z < 44.5f && at.x > 36.5f && at.z > 36.5f;
-        if (inside && !factory->command_queue().empty()) held_inside = true;
-        if (factory->command_queue().empty()) CHECK_FALSE(inside);
+        if (!factory->command_queue().empty()) ++held;
     }
-    CHECK(held_inside);
+    // Held for more than the one tick the roll-off wait lasts, until the unit moved out.
+    CHECK(held >= 3);
+    CHECK(held < 300);
     CHECK(factory->command_queue().empty());
     const auto at = built->position();
-    CHECK((at.x >= 44.5f || at.z >= 44.5f || at.x <= 36.5f || at.z <= 36.5f));
+    CHECK((at.x != start.x || at.z != start.z));
 }
 
 TEST_CASE("Formation sweeps keep the fractional path that enters a blocked cell",

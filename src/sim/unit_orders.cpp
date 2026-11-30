@@ -1348,17 +1348,22 @@ bool Unit::holds_for_door(UnitCommand& cmd, SimContext& ctx) {
     const f32 z0 = position().z - footprint_size_z() * 0.5f + skirt_offset_z();
     const f32 cx = x0 + skirt_size_x() * 0.5f, cz = z0 + skirt_size_z() * 0.5f;
     const f32 hx = skirt_size_x() * 0.5f, hz = skirt_size_z() * 0.5f;
+    // The unit this order just built is the newest one the factory made.
+    Unit* built = nullptr;
+    ctx.registry.for_each_unit([&](Entity& entity) {
+        auto& other = static_cast<Unit&>(entity);
+        if (other.creator_id() == entity_id() && !other.destroyed() && !other.is_dying() &&
+            (!built || other.entity_id() > built->entity_id()))
+            built = &other;
+    });
     Unit* inside = nullptr;
-    ctx.registry.visit_units_in_radius(cx, cz, std::max(hx, hz) * 1.5f + 4.0f,
-        [&](const Entity& entity) {
-            auto& other = const_cast<Unit&>(static_cast<const Unit&>(entity));
-            const f32 reach = other.separation_radius();
-            if (inside || other.creator_id() != entity_id() || other.destroyed() ||
-                other.is_dying() || other.is_being_built() || !other.is_mobile() ||
-                other.is_air_unit() || other.transport_id() != 0 || other.moved_last_tick()) return;
-            const f32 dx = std::abs(other.position().x - cx), dz = std::abs(other.position().z - cz);
-            if (dx < hx + reach && dz < hz + reach) inside = &other;
-        });
+    if (built && !built->is_being_built() && built->is_mobile() && !built->is_air_unit() &&
+        built->transport_id() == 0 && !built->moved_last_tick() && !built->busy() &&
+        !built->is_building()) {
+        const f32 reach = built->separation_radius();
+        const f32 dx = std::abs(built->position().x - cx), dz = std::abs(built->position().z - cz);
+        if (dx < hx + reach && dz < hz + reach) inside = built;
+    }
     if (!inside) {
         cmd.task_wait = 0;
         return false;
@@ -1369,10 +1374,10 @@ bool Unit::holds_for_door(UnitCommand& cmd, SimContext& ctx) {
                       inside->entity_id());
         return false;
     }
-    // Only one with nothing to do: an engineer at work, or any unit the AI or a player
-    // is steering, keeps its own task.
-    if (inside->command_queue().empty() && !inside->navigator().busy() && !inside->busy() &&
-        !inside->is_building() &&
+    // The order comes back here next tick, its roll-off wait spent.
+    cmd.rolloff_wait = 1;
+    // Only one with nothing to do: a unit with an order of its own keeps it.
+    if (inside->command_queue().empty() && !inside->navigator().busy() &&
         (ctx.sim->tick_count() + entity_id()) % kTaskRetryTicks == 0) {
         // Out along the way it stands from the door's centre, past the skirt's edge.
         f32 ux = inside->position().x - cx, uz = inside->position().z - cz;
