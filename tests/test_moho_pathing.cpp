@@ -1241,3 +1241,36 @@ TEST_CASE("With Moho pathing a unit walled in where it stands gives its move up 
     CHECK(step_of(w, tank) == 0.0f);
     CHECK(tank.command_queue().empty());
 }
+
+TEST_CASE("A group stacked on one point leaves it on a role formation move",
+          "[role-formations][formation]") {
+    World w(true);
+    osc::sim::GameSetup setup;
+    setup.scenario = "/maps/test/test_scenario.lua";
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    w.sim.set_game_setup(std::move(setup));
+    w.sim.set_victory_condition("sandbox");
+    std::vector<Unit*> members;
+    std::vector<osc::u32> ids;
+    for (int i = 0; i < 6; ++i) {
+        members.push_back(w.make("tank", 40.5f, 40.5f));
+        ids.push_back(members.back()->entity_id());
+    }
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.formation = osc::sim::kRoleLine;
+    order.target_pos = {95.5f, 10, 56.5f};
+    order.has_facing = true;
+    order.facing = 0;
+    w.sim.route_command(ids, order, true);
+    for (int tick = 0; tick < 1500; ++tick) {
+        w.sim.tick();
+        bool done = true;
+        for (const auto* member : members) done &= member->command_queue().empty();
+        if (done) break;
+    }
+    for (const auto* member : members) {
+        CHECK(member->command_queue().empty());
+        CHECK(member->position().x > 88);
+    }
+}
