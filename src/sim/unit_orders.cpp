@@ -2500,17 +2500,20 @@ OrderStep Unit::order_guard(UnitCommand& cmd, f64 dt, SimContext& ctx, f32 econ_
             }
         }
     } else if (repairs && !rebuilder && target_unit->is_enhancing() && !target_unit->is_paused() &&
-               target_unit->enhance_build_time_ > 0 && !needs_repair()) {
-        // Help an enhancement: a repair order takes it up as work (see
-        // order_repair), ahead of the guard, which carries on when it is done.
-        working = true;
+               target_unit->enhance_build_time_ > 0 && !needs_repair() &&
+               within_reach(*target_unit, true, false)) {
+        // Help an enhancement within reach: a repair order takes it up as work
+        // (see order_repair), ahead of the guard, which carries on when it is
+        // done. Out of reach the guard follows, as for any other work. The
+        // order runs next tick, so one that ends at once costs a tick.
         UnitCommand help;
         help.type = CommandType::Repair;
         help.target_id = cmd.target_id;
         help.target_pos = target->position();
+        help.command_id = cmd.command_id;
         help.from_guard = true;
         command_queue_.push_front(std::move(help));
-        return OrderStep::Next;
+        return OrderStep::Hold;
     } else if (repairs && !rebuilder && target_unit->silo_building() && !target_unit->is_paused() &&
                (silo_assist_id_ == cmd.target_id || !needs_repair())) {
         // Assist a silo's missile: this unit's build power on it, at
