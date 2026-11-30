@@ -33,6 +33,10 @@ public:
     /// Set goal with straight-line movement (legacy/fallback).
     void set_goal(const Vector3& pos);
 
+    /// Follow a direct waypoint issued by the shared formation route.
+    void set_formation_goal(const Vector3& pos);
+    bool following_formation_waypoint() const { return formation_waypoint_; }
+
     void abort_move();
 
     /// The grid changed: a remembered failure no longer describes this
@@ -175,6 +179,7 @@ private:
     Vector3 goal_;
     Status status_ = Status::Idle;
     bool ended_ = false;
+    bool formation_waypoint_ = false;
     bool speed_through_goal_ = false;
     Vector3 air_hold_{};
     bool air_hold_set_ = false;

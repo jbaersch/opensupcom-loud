@@ -22,6 +22,7 @@ void Navigator::set_goal(const Vector3& pos, const map::Pathfinder* pathfinder,
                           const std::string& layer,
                           f32 draft, bool amphibious) {
     ended_ = false;
+    formation_waypoint_ = false;
     // Moho pathing: the goal is taken up by navigate() in the next army phase, where its
     // footprint is to hand (Moho's SetGoal only sets it thinking). Asked again
     // for the goal it already has, it carries on.
@@ -101,6 +102,7 @@ void Navigator::set_goal_grid(const Vector3& pos, const map::Pathfinder* pathfin
 
 void Navigator::set_goal(const Vector3& pos) {
     ended_ = false;
+    formation_waypoint_ = false;
     reset_moho();
     goal_ = pos;
     reset_steering();
@@ -112,8 +114,14 @@ void Navigator::set_goal(const Vector3& pos) {
     status_ = Status::Moving;
 }
 
+void Navigator::set_formation_goal(const Vector3& pos) {
+    set_goal(pos);
+    formation_waypoint_ = true;
+}
+
 void Navigator::abort_move() {
     ended_ = false;
+    formation_waypoint_ = false;
     air_hold_set_ = false;
     reset_moho();
     status_ = Status::Idle;
@@ -334,6 +342,7 @@ bool Navigator::drive_moho(Unit& unit, f32 max_speed, f64 dt, const map::Terrain
 
 void Navigator::arrive() {
     status_ = Status::Idle;
+    formation_waypoint_ = false;
     waypoints_.clear();
     waypoint_index_ = 0;
     reset_steering();
@@ -382,10 +391,16 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
     // closed-in escape route, just as Moho refuses only a valid-to-invalid
     // step. Air and Moho navigation keep their own movement contracts.
     const auto default_blocked = [&](const Vector3& to) {
-        if (sim_ && (sim_->formation_drive(unit.entity_id()) || unit.formation_yield_for() ||
-                    (sidestepping() && sim_->avoids_unit_contact(unit))) &&
-            formation_segment_clear(*sim_, unit, from, from) &&
-            !formation_segment_clear(*sim_, unit, from, to)) return true;
+        const bool in_formation = sim_ && sim_->formation_drive(unit.entity_id());
+        if (sim_ && (in_formation || unit.formation_yield_for() ||
+                     (sidestepping() && sim_->avoids_unit_contact(unit)))) {
+            const bool starts_clear = formation_segment_clear(*sim_, unit, from, from);
+            const bool clear = starts_clear && formation_segment_clear(*sim_, unit, from, to);
+            // The shared route uses the actual footprint. A separate test
+            // on the 2 m grid can close the very gap that route selected.
+            if (in_formation && formation_waypoint_) return !clear;
+            if (starts_clear && !clear) return true;
+        }
         if (moho_active_ || !sim_ || !sim_->pathfinding_grid() || !sim_->pathfinder()) return false;
         const auto& grid = *sim_->pathfinding_grid();
         u32 gx = 0, gz = 0;

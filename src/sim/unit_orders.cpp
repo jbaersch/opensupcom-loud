@@ -637,12 +637,13 @@ std::optional<OrderStep> Unit::order_formation_march(const UnitCommand& order, S
         (!navigator_.sidestepping() && !navigator_.holding() && dx * dx + dz * dz >= 0.25f)) {
         const bool failed = navigator_.status() == Navigator::Status::WaitingForPath;
         const bool clear = formation_segment_clear(*ctx.sim, *this, position(), drive->target);
-        if (clear && !failed) {
-            navigator_.set_goal(drive->target);
-        } else if (drive->assembling) {
+        if (clear && (!drive->assembling || !failed)) {
+            navigator_.set_formation_goal(drive->target);
+        } else if (drive->assembling ||
+                   (failed && !formation_segment_clear(*ctx.sim, *this, position(), position()))) {
+            // A new footprint may cover the unit while it is on the route.
+            // Let the native navigator find its way out of the blocked cell.
             set_path_goal(drive->target, ctx);
-        } else if (clear) {
-            navigator_.set_goal(drive->target);
         } else {
             ctx.sim->replan_formation_route(*this);
             return OrderStep::Hold;

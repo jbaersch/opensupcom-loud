@@ -294,6 +294,7 @@ FormationRoutePlan plan_formation_route(SimState& sim, const std::vector<Unit*>&
 }
 
 constexpr f32 kMarchArrivalTolerance = 0.6f;
+constexpr u32 kContactLogInterval = static_cast<u32>(3 / SimState::SECONDS_PER_TICK);
 
 bool role_move(const UnitCommand& order) {
     return order.formed && is_role_formation(order.formation) &&
@@ -434,7 +435,12 @@ void SimState::replan_formation_route(const Unit& member) {
     const auto& orders = member.command_queue();
     if (orders.empty() || !role_move(orders.front())) return;
     const auto march = role_marches_.find(march_id(member, orders.front()));
-    if (march != role_marches_.end()) march->second.replan = true;
+    if (march == role_marches_.end() || march->second.replan) return;
+    march->second.replan = true;
+    if (tick_count_ >= march->second.retry_tick) {
+        spdlog::debug("Formation route tick={} order={} unit={}: slot approach blocked",
+                      tick_count_, orders.front().command_id, member.entity_id());
+    }
 }
 
 void SimState::update_formation_threats() {
@@ -537,6 +543,11 @@ void SimState::update_formation_marches() {
             march.route = std::move(plan.points);
             march.partial = plan.partial;
             march.retry_tick = tick_count_ + static_cast<u32>(1 / SECONDS_PER_TICK);
+            spdlog::debug("Formation route tick={} order={} units={} from=({:.1f},{:.1f}) "
+                          "to=({:.1f},{:.1f}) waypoints={} partial={}",
+                          tick_count_, members.front()->command_queue().front().command_id,
+                          members.size(), origin.x, origin.z, destination.x, destination.z,
+                          march.route.size(), march.partial);
             if (march.route.empty()) {
                 for (const Unit* member : members)
                     role_drives_.at(member->entity_id()).unreachable = true;
@@ -555,6 +566,8 @@ void SimState::update_formation_marches() {
         if (!center_clear) {
             // A new static obstacle on the common route invalidates it for
             // everyone. The next search starts from the group's live position.
+            spdlog::debug("Formation route tick={} order={}: shared route now blocked",
+                          tick_count_, members.front()->command_queue().front().command_id);
             march.route.clear();
             march.member_progress.clear();
             march.progress = 0;
@@ -837,10 +850,18 @@ bool SimState::avoid_formation_contact(Unit& unit, const Vector3& from, const Ve
         }
     }
     if (yield_time < bypass_time) {
+        spdlog::debug("Unit contact tick={} mover={} blocker={}: yield to ({:.1f},{:.1f})",
+                      tick_count_, unit.entity_id(), blocker->entity_id(), yielding.x, yielding.z);
         blocker->yield_to_formation(unit.entity_id(), unit.command_queue().front().command_id,
                                     yielding);
     } else if (bypass_points) {
+        spdlog::debug("Unit contact tick={} mover={} blocker={}: detour via ({:.1f},{:.1f}) "
+                      "waypoints={}", tick_count_, unit.entity_id(), blocker->entity_id(),
+                      bypass.front().x, bypass.front().z, bypass_points);
         unit.navigator().sidestep(std::span(bypass).first(bypass_points));
+    } else if ((tick_count_ + unit.entity_id()) % kContactLogInterval == 0) {
+        spdlog::debug("Unit contact tick={} mover={} blocker={}: no clear detour or yield",
+                      tick_count_, unit.entity_id(), blocker->entity_id());
     }
     return true;
 }

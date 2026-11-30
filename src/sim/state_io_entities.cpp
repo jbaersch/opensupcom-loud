@@ -493,7 +493,7 @@ void StateIO::save(StateWriter& w, const Navigator& n) {
     // sim_: set by the unit's load
     w.vec3(n.goal_);
     enum8(w, n.status_);
-    w.b(n.ended_);
+    w.u8v((n.ended_ ? 1 : 0) | (n.formation_waypoint_ ? 2 : 0));
     w.b(n.speed_through_goal_);
     w.vec3(n.air_hold_);
     w.b(n.air_hold_set_);
@@ -530,7 +530,9 @@ void StateIO::save(StateWriter& w, const Navigator& n) {
 void StateIO::load(StateReader& r, Navigator& n, SimState& sim, i32 army) {
     n.goal_ = r.vec3();
     n.status_ = enum8<Navigator::Status>(r);
-    n.ended_ = r.b();
+    const u8 flags = r.u8v();
+    n.ended_ = (flags & 1) != 0;
+    n.formation_waypoint_ = (flags & 2) != 0;
     n.speed_through_goal_ = r.b();
     n.air_hold_ = r.vec3();
     n.air_hold_set_ = r.b();

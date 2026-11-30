@@ -12,6 +12,7 @@
 #include "lua/moho_bindings.hpp"
 #include "lua/sim_bindings.hpp"
 #include "map/heightmap.hpp"
+#include "map/pathfinding_grid.hpp"
 #include "map/terrain.hpp"
 #include "sim/army_brain.hpp"
 #include "sim/manipulator.hpp"
@@ -685,6 +686,49 @@ TEST_CASE("Role formation keeps a common route with mixed speeds and resumes aft
         CHECK(std::abs(member->position().x - slots[i].x) < 1.6f);
         CHECK(std::abs(member->position().z - slots[i].z) < 1.6f);
     }
+}
+
+TEST_CASE("Direct formation waypoints use the same footprint clearance as their route",
+          "[role-formations][formation]") {
+    const bool marked_after_dispatch = GENERATE(false, true);
+    CAPTURE(marked_after_dispatch);
+    World world(false);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    auto* first = world.make("tank", 24.5f, 53.5f);
+    auto* second = world.make("tank", 24.5f, 58.5f);
+    auto* grid = sim.pathfinding_grid();
+    const auto mark_coarse_obstacle = [&] { grid->mark_obstacle(43, 56, 2, 16); };
+    if (!marked_after_dispatch) mark_coarse_obstacle();
+
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.formation = osc::sim::kRoleLine;
+    order.target_pos = {70.5f, 10, 56.5f};
+    sim.route_command({first->entity_id(), second->entity_id()}, order, true);
+    bool crossed_coarse_cell = false;
+    bool fitted = true;
+    for (int tick = 0; tick < 500 && (!first->command_queue().empty() ||
+                                      !second->command_queue().empty()); ++tick) {
+        if (marked_after_dispatch && tick == 12) mark_coarse_obstacle();
+        sim.tick();
+        for (const auto* member : {first, second}) {
+            const auto at = member->position();
+            u32 x = 0, z = 0;
+            grid->world_to_grid(at.x, at.z, x, z);
+            crossed_coarse_cell |= grid->get(x, z) == osc::map::CellPassability::Obstacle;
+            fitted &= sim.footprint_fits_at(member->footprint(), at.x, at.z) != 0;
+        }
+    }
+    CHECK(crossed_coarse_cell);
+    CHECK(fitted);
+    CHECK(first->command_queue().empty());
+    CHECK(second->command_queue().empty());
+    CHECK(first->position().x > 68);
+    CHECK(second->position().x > 68);
 }
 
 TEST_CASE("A friendly idle unit makes room with a move while the role formation avoids contact",

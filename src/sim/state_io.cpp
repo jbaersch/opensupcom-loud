@@ -26,8 +26,8 @@ namespace osc::sim {
 namespace {
 
 constexpr char kMagic[8] = {'O', 'S', 'C', 'S', 'I', 'M', '0', '1'};
-// Version 85 uses spare bits in the weapon-target and local gameplay option bytes.
-constexpr u32 kVersion = 85;
+// Version 86 marks direct formation waypoints in the navigator's end flag byte.
+constexpr u32 kVersion = 86;
                              // 4: jammers' fake blips (M215e); 5: intel handles (M215g);
                              // 6: weapons' lead physics;
                              // 7: unit cap costs, the army's cap exemption, build cap waits;
@@ -846,7 +846,7 @@ std::string load_sim_state(SimState& sim, const std::vector<u8>& bytes) {
     r.raw(magic, sizeof magic);
     if (!r.ok() || std::memcmp(magic, kMagic, sizeof kMagic) != 0) return "not a sim snapshot";
     const u32 version = r.u32v();
-    if (version != kVersion && version != 84) return "a sim snapshot of another version";
+    if (version < 84 || version > kVersion) return "a sim snapshot of another version";
     StateIO::load(r, sim);
     r.tag("END.");
     if (r.ok() && !r.at_end()) r.fail("bytes after the snapshot");

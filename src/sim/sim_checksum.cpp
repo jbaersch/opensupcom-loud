@@ -499,6 +499,7 @@ void mix_navigation(Fnv& navigation, const Unit& u, bool moho_pathing, bool comb
         navigation.mix(u.formation_yield_order());
     }
     navigation.mix(static_cast<u64>(u.navigator().status()));
+    if (u.navigator().following_formation_waypoint()) navigation.mix(0x464d5750u); // "FMWP"
     mix_vec(navigation, u.navigator().goal());
     if (combat_reactions) u.fingerprint_combat_tactics(navigation);
     mix_vec(navigation, u.velocity());
