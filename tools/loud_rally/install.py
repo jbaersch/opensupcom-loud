@@ -174,6 +174,18 @@ UTILITIES_INSERT_BEFORE = {
 """,
 }
 
+# LOUD 8.25, /lua/keymap/defaultKeyMap.lua. The game speed keys sit on the
+# numeric keypad, which a laptop lacks: the main row's minus and equals keys
+# change it too, and Shift makes the larger step.
+KEYMAP_SHA256 = "87d853d764059e2b581c3d98ad5b9552013e841798c3b6956a051b7f8e6d2e53"
+KEYMAP_INSERT_BEFORE = {
+    149: """    ['Minus']               = 'decrease_game_speed',
+    ['Shift-Minus']         = 'decrease_game_speed_by_3',
+    ['Equals']              = 'increase_game_speed',
+    ['Shift-Equals']        = 'increase_game_speed_by_3',
+""",
+}
+
 
 def insert_lines(source: bytes, sha256: str, inserts: dict[int, str], name: str) -> bytes:
     if hashlib.sha256(source).hexdigest() != sha256:
@@ -229,6 +241,8 @@ def main() -> None:
             archive.read("lua/AI/AIBuilders/Loud_AI_Factory_Land_Builders.lua"))
         utilities = insert_lines(archive.read("lua/loudutilities.lua"), UTILITIES_SHA256,
                                  UTILITIES_INSERT_BEFORE, "lua/loudutilities.lua")
+        keymap = insert_lines(archive.read("lua/keymap/defaultKeyMap.lua"), KEYMAP_SHA256,
+                              KEYMAP_INSERT_BEFORE, "lua/keymap/defaultKeyMap.lua")
         buffs, unit, unitview = patch_veterancy(
             archive.read("lua/sim/buffdefinitions.lua"), archive.read("lua/sim/Unit.lua"),
             archive.read("lua/ui/game/unitview.lua"))
@@ -237,6 +251,7 @@ def main() -> None:
     write_file(layer / "platoon.lua", platoon)
     write_file(layer / "AI/AIBuilders/Loud_AI_Factory_Land_Builders.lua", builders)
     write_file(layer / "loudutilities.lua", utilities)
+    write_file(layer / "keymap/defaultKeyMap.lua", keymap)
     write_file(layer / "sim/buffdefinitions.lua", buffs)
     write_file(layer / "sim/Unit.lua", unit)
     write_file(layer / "ui/game/unitview.lua", unitview)
