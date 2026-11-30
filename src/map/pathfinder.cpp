@@ -18,7 +18,7 @@ static constexpr f32 SQRT2 = 1.41421356f;
 /// How far a path looks for open ground from a blocked cell: around an
 /// impassable goal (find_path), or out of the footprint a unit stands in
 /// (astar, reachability).
-static constexpr i32 NEAREST_PASSABLE_RADIUS = 20;
+static constexpr f32 NEAREST_PASSABLE_METRES = 40.0f;
 
 /// What a step across a footprint costs, leaving one, against open ground.
 static constexpr f32 ESCAPE_COST = 10.0f;
@@ -31,6 +31,20 @@ static constexpr f32 ESCAPE_COST = 10.0f;
 static constexpr f32 HEURISTIC_WEIGHT = 1.001f;
 
 Pathfinder::Pathfinder(const PathfindingGrid& grid) : grid_(grid) {}
+
+i32 Pathfinder::cells_for(f32 metres) const {
+    return static_cast<i32>(std::ceil(metres / static_cast<f32>(grid_.cell_size())));
+}
+
+u32 Pathfinder::node_budget() const {
+    const f32 scale = REFERENCE_CELL / static_cast<f32>(grid_.cell_size());
+    return static_cast<u32>(static_cast<f32>(MAX_NODES_EXPLORED) * scale * scale);
+}
+
+size_t Pathfinder::cached_path_cells() const {
+    return static_cast<size_t>(static_cast<f32>(MAX_CACHED_PATH_CELLS) * REFERENCE_CELL /
+                               static_cast<f32>(grid_.cell_size()));
+}
 
 bool Pathfinder::clear_segment(f32 start_x, f32 start_z, f32 goal_x, f32 goal_z,
                                const std::string& layer, f32 draft, bool amphibious) const {
@@ -126,7 +140,7 @@ PathResult Pathfinder::find_path(f32 start_x, f32 start_z,
     if (!grid_.is_passable_for(gx, gz, layer, draft, amphibious)) {
         // Spiral search outward from goal for nearest passable cell
         bool found_alt = false;
-        for (u32 radius = 1; radius <= 20 && !found_alt; ++radius) {
+        for (i32 radius = 1; radius <= cells_for(NEAREST_PASSABLE_METRES) && !found_alt; ++radius) {
             i32 igx = static_cast<i32>(gx);
             i32 igz = static_cast<i32>(gz);
             for (i32 dz = -static_cast<i32>(radius); dz <= static_cast<i32>(radius) && !found_alt; ++dz) {
@@ -246,7 +260,7 @@ Pathfinder::GridPath Pathfinder::astar(u32 sx, u32 sz, u32 gx, u32 gz, const std
     }
     const auto remember = [&](const GridPath& path, u32 nodes) {
         // Large routes remain uncached so retained scratch memory stays bounded.
-        if (path.cells.size() > MAX_CACHED_PATH_CELLS) return;
+        if (path.cells.size() > cached_path_cells()) return;
         if (path_cache_.size() == MAX_CACHED_PATHS) path_cache_.erase(path_cache_.begin());
         path_cache_.push_back({key, path, nodes});
     };
@@ -308,8 +322,8 @@ Pathfinder::GridPath Pathfinder::astar(u32 sx, u32 sz, u32 gx, u32 gz, const std
                 const i32 nz = cz + d.second;
                 if (nx < 0 || nz < 0 || static_cast<u32>(nx) >= w || static_cast<u32>(nz) >= h)
                     continue;
-                if (std::abs(nx - static_cast<i32>(sx)) > NEAREST_PASSABLE_RADIUS ||
-                    std::abs(nz - static_cast<i32>(sz)) > NEAREST_PASSABLE_RADIUS)
+                if (std::abs(nx - static_cast<i32>(sx)) > cells_for(NEAREST_PASSABLE_METRES) ||
+                    std::abs(nz - static_cast<i32>(sz)) > cells_for(NEAREST_PASSABLE_METRES))
                     continue;
                 const u32 n = idx(static_cast<u32>(nx), static_cast<u32>(nz));
                 const u32 ux = static_cast<u32>(nx);
@@ -361,8 +375,8 @@ Pathfinder::GridPath Pathfinder::astar(u32 sx, u32 sz, u32 gx, u32 gz, const std
             }
         }
 
-        if (++nodes_explored > MAX_NODES_EXPLORED) {
-            spdlog::trace("Pathfinder: A* hit search limit ({} nodes)", MAX_NODES_EXPLORED);
+        if (++nodes_explored > node_budget()) {
+            spdlog::trace("Pathfinder: A* hit search limit ({} nodes)", node_budget());
             break; // fall through to the closest cell found so far
         }
 
@@ -640,7 +654,7 @@ Reachability Pathfinder::reachability(f32 start_x, f32 start_z,
     // cell: the cell's own component when it is passable.
     auto nearest_components = [&](u32 cx, u32 cz) {
         std::vector<u32> found;
-        for (i32 radius = 0; radius <= NEAREST_PASSABLE_RADIUS && found.empty(); ++radius) {
+        for (i32 radius = 0; radius <= cells_for(NEAREST_PASSABLE_METRES) && found.empty(); ++radius) {
             for_ring(static_cast<i32>(cx), static_cast<i32>(cz), radius, w, h,
                      [&](u32 x, u32 z) {
                          const u32 label = set.labels[z * w + x];
@@ -671,7 +685,7 @@ Reachability Pathfinder::reachability(f32 start_x, f32 start_z,
 
     // Unreachable: the closest cell the unit can get to instead, if one is
     // near the goal; else the start.
-    for (i32 radius = 1; radius <= BEST_POINT_SEARCH_RADIUS; ++radius) {
+    for (i32 radius = 1; radius <= cells_for(BEST_POINT_SEARCH_METRES); ++radius) {
         f32 best_d2 = FLT_MAX;
         for_ring(static_cast<i32>(gx), static_cast<i32>(gz), radius, w, h,
                  [&](u32 x, u32 z) {

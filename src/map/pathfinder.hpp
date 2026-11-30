@@ -24,7 +24,7 @@ struct PathResult {
 struct Reachability {
     bool reachable = false;
     /// The goal when reachable; otherwise the reachable point closest to it,
-    /// searched out to BEST_POINT_SEARCH_RADIUS cells from the goal, else
+    /// searched out to BEST_POINT_SEARCH_METRES from the goal, else
     /// the start (as retail's own graph fallback does).
     f32 best_x = 0;
     f32 best_z = 0;
@@ -72,10 +72,10 @@ public:
                             amphibious).reachable;
     }
 
-    /// How far (in cells) reachability() looks around an unreachable goal
+    /// How far (in metres) reachability() looks around an unreachable goal
     /// for the closest point the unit can reach. Bounded so a query across
     /// open water stays cheap.
-    static constexpr i32 BEST_POINT_SEARCH_RADIUS = 64;
+    static constexpr f32 BEST_POINT_SEARCH_METRES = 128.0f;
 
 private:
     /// Connected components of one passability class; 0 = impassable cell.
@@ -124,9 +124,11 @@ private:
         u32 nodes_explored;
     };
     static constexpr size_t MAX_CACHED_PATHS = 128;
+    /// A route this long is cached, in cells of the reference size: the limit
+    /// is a length on the ground, whatever the grid's cell.
     static constexpr size_t MAX_CACHED_PATH_CELLS = 4096;
     /// Pure derived results, local to this Pathfinder and never serialized.
-    /// Least -> most recently used; at most 4 MiB of coordinate payload.
+    /// Least -> most recently used; at most 4 MiB of coordinate payload on 2 m cells.
     mutable std::vector<CachedGridPath> path_cache_;
     mutable u64 cached_grid_version_ = 0;
 
@@ -152,7 +154,14 @@ private:
 
     const PathfindingGrid& grid_;
 
+    // The search limits below were tuned on 2 m cells; they are areas and
+    // lengths on the ground, so a finer grid scales them (cells_for,
+    // node_budget, cached_path_cells).
+    static constexpr f32 REFERENCE_CELL = 2.0f;
     static constexpr u32 MAX_NODES_EXPLORED = 50000;
+    i32 cells_for(f32 metres) const;
+    u32 node_budget() const;
+    size_t cached_path_cells() const;
     mutable int requests_this_tick_ = 0;
     mutable u32 last_nodes_explored_ = 0;
 

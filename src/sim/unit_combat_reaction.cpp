@@ -118,8 +118,8 @@ std::optional<Cover> find_cover(const Unit& unit, const SimContext& ctx) {
             }
         } else if (other.has_category("FACTORY")) {
             priority = 2;
-            const f32 clearance = ctx.sim->pathfinding_grid()
-                ? ctx.sim->pathfinding_grid()->cell_size() : 2.0f;
+            // Two metres of ground clear of the factory, whatever the path grid's cell.
+            const f32 clearance = 2.0f;
             const f32 distance = std::sqrt(sq);
             if (distance > 0) {
                 const f32 near_edge =
