@@ -1181,9 +1181,8 @@ std::vector<IssuedCommand> InputHandler::issue_right_orders(
         }
         // Player-issued: routed so it applies in a beat (and a networked
         // match broadcasts it); a move goes to factories as their rally point.
-        // (A loose one is the order as it is: no default formation.)
-        sim.set_human_input_active(!loose);
-        sim.route_player_command(units, cmd, !shift);
+        sim.set_human_input_active(true);
+        sim.route_player_command(units, cmd, !shift, loose);
         sim.set_human_input_active(false);
         IssuedCommand out;
         out.position = cmd.target_pos;

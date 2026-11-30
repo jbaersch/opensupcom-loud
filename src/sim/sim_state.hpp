@@ -570,8 +570,9 @@ public:
     /// (M206k): a move, patrol or transport call goes to the RALLYPOINT
     /// units among them (factories) as a factory command -- their rally
     /// orders -- and to the rest as an order. Routed like route_command.
+    /// `loose`: the order as given, with no default layout (a double click).
     void route_player_command(const std::vector<u32>& unit_ids, const UnitCommand& command,
-                              bool clear_existing);
+                              bool clear_existing, bool loose = false);
     /// What each unit of a group order gets: a formation order is laid out in
     /// its slots, the group held to its slowest member's speed (M204); any
     /// other order goes to every unit as it is. Done where the sim applies

@@ -1412,7 +1412,7 @@ std::map<u32, SimState::QueueWithPending> SimState::queues_with_pending() const 
 }
 
 void SimState::route_player_command(const std::vector<u32>& unit_ids, const UnitCommand& command,
-                                    bool clear_existing) {
+                                    bool clear_existing, bool loose) {
     // Moho's UI splits these three by the RALLYPOINT category
     // (SplitSelectionByRallyPointCategory in its move, patrol and
     // call-transport arms); any other order goes to the selection as it is.
@@ -1428,14 +1428,16 @@ void SimState::route_player_command(const std::vector<u32>& unit_ids, const Unit
     }
     if (!others.empty()) {
         UnitCommand player_order = command;
-        if (human_input_active_ && role_formations_enabled_ && others.size() > 1 &&
+        // A loose order keeps what the player gave it: no default layout.
+        if (!loose && human_input_active_ && role_formations_enabled_ && others.size() > 1 &&
             player_order.formation.empty() &&
             (player_order.type == CommandType::Move ||
              player_order.type == CommandType::AggressiveMove)) {
             player_order.formation =
                 is_role_formation(player_formation_) ? player_formation_ : std::string(kRoleLine);
             player_order.form_move = true;
-        } else if (human_input_active_ && others.size() > 1 && !player_order.formation.empty() &&
+        } else if (!loose && human_input_active_ && others.size() > 1 &&
+                   !player_order.formation.empty() &&
                    (player_order.type == CommandType::Move ||
                     player_order.type == CommandType::AggressiveMove)) {
             // A layout the player chose keeps its pace on the way, as the stock

@@ -31,7 +31,8 @@ struct FormationIcons {
     }
 
     void append(osc::sim::Vector3 position = {}) {
-        icons.append_formation_icon(position, "/icons/invented_rest.dds", ready, vp, 1280, 720);
+        icons.append_formation_icon(position, "/icons/invented_rest.dds", ready, vp, 1280, 720,
+                                    {216.0f / 255.0f, 216.0f / 255.0f, 0.0f});
     }
 };
 

@@ -728,10 +728,9 @@ TEST_CASE("A double right click sends the selection to the point in no formation
     input.right_press(*w.sim, 60, 60, false, true);
     CHECK_FALSE(input.formation_drag());
     input.right_release(*w.sim);
-    w.sim->tick();
-    REQUIRE_FALSE(a.command_queue().empty());
-    REQUIRE_FALSE(b.command_queue().empty());
-    const UnitCommand c = a.command_queue().front();
+    // A player's order: scheduled for the beat (and broadcast), not applied at once.
+    CHECK(a.command_queue().empty());
+    const UnitCommand c = pending_order(*w.sim, a.entity_id());
     CHECK(c.type == CommandType::Move);
     CHECK(c.formation.empty());
     CHECK_FALSE(c.formed);

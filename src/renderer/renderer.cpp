@@ -3367,12 +3367,12 @@ void Renderer::update_view_units(u32 fi, const Frustum& frustum, const sim::Fram
                                         0.2f, 0.9f, 0.3f, &texture_cache_);
         }
     }
-    // Moho's formation preview tint, 0xD8D8D800
-    constexpr f32 kFormationTint = 0xD8 / 255.0f;
+    // Each slot in the colour of its unit's class
     for (const FormationGhost& formation : formation_ghosts_) {
         if (const GPUMesh* mesh = mesh_cache_.get(formation.blueprint_id, L)) {
+            const auto tint = formation_role_tint(formation.role);
             unit_renderer_.inject_ghost(mesh, formation.position.x, formation.position.y,
-                                        formation.position.z, kFormationTint, kFormationTint, 0.0f,
+                                        formation.position.z, tint[0], tint[1], tint[2],
                                         &texture_cache_, formation.heading);
         }
     }
