@@ -908,6 +908,46 @@ TEST_CASE("A solo player's move walks around a fixed ally instead of pushing it"
     CHECK(mover->position().x > 74);
 }
 
+TEST_CASE("A solo player's move ends beside a fixed ally that holds its destination",
+          "[role-formations][formation]") {
+    const bool moho = GENERATE(false, true);
+    CAPTURE(moho);
+    World world(moho);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    auto* mover = world.make("tank", 25.5f, 30.5f);
+    auto* fixed = world.make("tank", 60.5f, 30.5f);
+    fixed->set_immobile(true);
+    for (auto* unit : {mover, fixed}) {
+        unit->set_collision_shape({.type = osc::sim::CollisionShapeType::SPHERE, .sx = 0.8f});
+    }
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {60.5f, 10, 30.5f};
+    sim.set_human_input_active(true);
+    sim.route_player_command({mover->entity_id()}, order, true);
+    sim.set_human_input_active(false);
+    sim.tick();
+    REQUIRE_FALSE(mover->command_queue().empty());
+    bool touched = false;
+    for (int tick = 0; tick < 900 && !mover->command_queue().empty(); ++tick) {
+        sim.tick();
+        const f32 dx = mover->position().x - fixed->position().x;
+        const f32 dz = mover->position().z - fixed->position().z;
+        touched |= dx * dx + dz * dz < 1.59f * 1.59f;
+    }
+    CHECK_FALSE(touched);
+    CHECK(mover->command_queue().empty());
+    CHECK_FALSE(mover->navigator().busy());
+    CHECK(mover->position().x > 56);
+    CHECK(fixed->position().x == 60.5f);
+}
+
 TEST_CASE("Formation sweeps keep the fractional path that enters a blocked cell",
           "[role-formations][formation]") {
     World world(false);

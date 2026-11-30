@@ -38,6 +38,9 @@ public:
     bool following_formation_waypoint() const { return formation_waypoint_; }
 
     void abort_move();
+    /// Stop where it stands and end the move as reached, as the path
+    /// navigator's Idle does: its goal is held by a body that will not move.
+    void settle();
 
     /// The grid changed: a remembered failure no longer describes this
     /// world. Keep active routes and the ordinary unchanged-grid retry cap.

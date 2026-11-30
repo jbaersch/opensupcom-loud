@@ -119,6 +119,12 @@ void Navigator::set_formation_goal(const Vector3& pos) {
     formation_waypoint_ = true;
 }
 
+void Navigator::settle() {
+    reset_moho();
+    arrive();
+    ended_ = true;
+}
+
 void Navigator::abort_move() {
     ended_ = false;
     formation_waypoint_ = false;
@@ -689,6 +695,10 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
         return true;
     }
     if (sim_ && sim_->avoid_formation_contact(unit, from, pos)) {
+        if (status_ == Status::Idle) {
+            unit.note_drive(0, 0, top, turning);
+            return false;
+        }
         if (sidestepping() && sim_->avoids_unit_contact(unit) && ++stalled_ >= CROWD_TICKS) {
             wait_for_new_path(level);
             return true;

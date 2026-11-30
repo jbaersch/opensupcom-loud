@@ -873,6 +873,20 @@ bool SimState::avoid_formation_contact(Unit& unit, const Vector3& from, const Ve
                       "waypoints={}", tick_count_, unit.entity_id(), blocker->entity_id(),
                       bypass.front().x, bypass.front().z, bypass_points);
         unit.navigator().sidestep(std::span(bypass).first(bypass_points));
+    } else if (const Vector3& destination = unit.navigator().goal();
+               avoiding_others && !formation_drive(unit.entity_id()) &&
+               !unit.command_queue().empty() &&
+               unit.command_queue().front().type == CommandType::Move &&
+               !unit.command_queue().front().formed && unit.army() == blocker->army() &&
+               !blocker->navigator().busy() && blocker->formation_yield_for() == 0 &&
+               flat_distance(destination, at) <
+                   unit.separation_radius() + blocker->separation_radius() &&
+               flat_distance(from, destination) <= 2.0f + 3.0f * unit.separation_radius()) {
+        // Its destination lies under a body that will neither yield nor
+        // move: no detour reaches it, so the move ends beside it.
+        spdlog::debug("Unit contact tick={} mover={} blocker={}: destination held, move ends",
+                      tick_count_, unit.entity_id(), blocker->entity_id());
+        unit.navigator().settle();
     } else if ((tick_count_ + unit.entity_id()) % kContactLogInterval == 0) {
         spdlog::debug("Unit contact tick={} mover={} blocker={}: no clear detour or yield",
                       tick_count_, unit.entity_id(), blocker->entity_id());
