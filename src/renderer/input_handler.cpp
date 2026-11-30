@@ -279,6 +279,7 @@ void InputHandler::update(Renderer& renderer, sim::SimState& sim, f64 dt,
 
     const bool lmb_raw = renderer.is_mouse_pressed(GLFW_MOUSE_BUTTON_LEFT);
     const bool rmb_raw = renderer.is_mouse_pressed(GLFW_MOUSE_BUTTON_RIGHT);
+    const auto left_release_modifiers = renderer.ui_dispatch().take_left_release_modifiers();
 
     // A press belongs to whatever was under the cursor when it began. One
     // that began over FA's panels is theirs until released: the world sees
@@ -428,6 +429,10 @@ void InputHandler::update(Renderer& renderer, sim::SimState& sim, f64 dt,
 
     if (!lmb && lmb_was_pressed_) {
         // Left button just released
+        const bool selection_shift = left_release_modifiers
+            ? (*left_release_modifiers & GLFW_MOD_SHIFT) != 0
+            : renderer.is_key_pressed(GLFW_KEY_LEFT_SHIFT) ||
+                  renderer.is_key_pressed(GLFW_KEY_RIGHT_SHIFT);
         if (order_drag_) {
             const u32 command = order_drag_->command_id;
             f32 wx = 0;
@@ -455,7 +460,7 @@ void InputHandler::update(Renderer& renderer, sim::SimState& sim, f64 dt,
         } else if (lmb_on_minimap_) {
             lmb_on_minimap_ = false; // the minimap's press: nothing more to do
         } else if (dragging_) {
-            handle_drag_select(renderer, sim);
+            handle_drag_select(renderer, sim, selection_shift);
             dragging_ = false;
         } else if (!on_minimap && mode_active) {
             f32 wx, wz;
@@ -476,12 +481,12 @@ void InputHandler::update(Renderer& renderer, sim::SimState& sim, f64 dt,
             f32 wx = 0;
             f32 wz = 0;
             if (world_at(renderer, sim, mx, my, wx, wz)) {
-                const bool shift = renderer.is_key_pressed(GLFW_KEY_LEFT_SHIFT) ||
-                                   renderer.is_key_pressed(GLFW_KEY_RIGHT_SHIFT);
-                const bool ctrl = renderer.is_key_pressed(GLFW_KEY_LEFT_CONTROL) ||
-                                  renderer.is_key_pressed(GLFW_KEY_RIGHT_CONTROL);
+                const bool ctrl = left_release_modifiers
+                    ? (*left_release_modifiers & GLFW_MOD_CONTROL) != 0
+                    : renderer.is_key_pressed(GLFW_KEY_LEFT_CONTROL) ||
+                          renderer.is_key_pressed(GLFW_KEY_RIGHT_CONTROL);
                 const SceneView v = renderer.ui_view_at(mx, my);
-                world_click(sim, wx, wz, shift, ctrl, double_click,
+                world_click(sim, wx, wz, selection_shift, ctrl, double_click,
                             v.camera->view_proj(v.h > 0 ? v.w / v.h : 1.0f));
             }
             last_click_double_ = double_click;
@@ -929,10 +934,7 @@ void InputHandler::select_similar_in_view(sim::SimState& sim, f32 wx, f32 wz,
     selection_event_ = true;
 }
 
-void InputHandler::handle_drag_select(Renderer& renderer,
-                                      sim::SimState& sim) {
-    const bool shift = renderer.is_key_pressed(GLFW_KEY_LEFT_SHIFT) ||
-                       renderer.is_key_pressed(GLFW_KEY_RIGHT_SHIFT);
+void InputHandler::handle_drag_select(Renderer& renderer, sim::SimState& sim, bool shift) {
     const SceneView v = renderer.ui_view_at(drag_start_x_, drag_start_y_);
     select_in_box(sim, v.camera->view_proj(v.h > 0 ? v.w / v.h : 1.0f), v.w, v.h,
                   drag_start_x_ - v.x, drag_start_y_ - v.y, drag_end_x_ - v.x, drag_end_y_ - v.y,

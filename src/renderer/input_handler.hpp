@@ -508,7 +508,7 @@ private:
                        const std::vector<std::pair<sim::UnitCommand, std::vector<u32>>>& orders,
                        bool shift, const FormationDrag* formation);
 
-    void handle_drag_select(Renderer& renderer, sim::SimState& sim);
+    void handle_drag_select(Renderer& renderer, sim::SimState& sim, bool shift);
 
     /// What an order of `type` clicked at (wx, wz) targets: the unit under the
     /// cursor if the order takes it, else for Reclaim a prop there. 0 for none.

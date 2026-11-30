@@ -78,6 +78,8 @@ public:
     /// (Windows' GetDoubleClickTime and SM_CXDOUBLECLK defaults). `now` is the
     /// time in seconds (the steady clock's when negative).
     void on_mouse_button(i32 button, i32 action, i32 mods, f64 now = -1.0);
+    /// The left release's modifiers, for world selection later in the frame.
+    std::optional<i32> take_left_release_modifiers();
     static constexpr f64 kDoubleClickSeconds = 0.5;
     static constexpr f64 kDoubleClickPixels = 2.0;
     void on_cursor_pos(f64 x, f64 y);
@@ -93,6 +95,7 @@ public:
         thumb_drag_ = nullptr;
         mouseover_list_ = nullptr;
         mouseover_row_ = -1;
+        left_release_modifiers_.reset();
         alpha_masks_.clear();
     }
 
@@ -151,6 +154,7 @@ private:
     f64 mouse_x_ = 0;
     f64 mouse_y_ = 0;
     u8 buttons_down_ = 0; ///< kMouseLeft... held now
+    std::optional<i32> left_release_modifiers_;
     /// The last press, which the next may make a double-click
     f64 last_press_time_ = -1.0;
     f64 last_press_x_ = 0;

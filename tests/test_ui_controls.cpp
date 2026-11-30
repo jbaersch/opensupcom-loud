@@ -1264,6 +1264,28 @@ TEST_CASE("An ItemList takes a press on a row and tells of the row under the mou
     CHECK(f.check("table.getn(clicks) == 0 and whos('ButtonPress') == 'combo'"));
 }
 
+TEST_CASE("World selection gets the modifiers at mouse release before later key events",
+          "[ui][lua][input]") {
+    InputFixture f;
+    CHECK_FALSE(f.dispatch.take_left_release_modifiers());
+
+    f.dispatch.on_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    f.dispatch.on_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+    f.dispatch.on_key(GLFW_KEY_LEFT_SHIFT, GLFW_PRESS, GLFW_MOD_SHIFT);
+    f.deliver();
+    CHECK(f.dispatch.take_left_release_modifiers() == 0);
+    CHECK_FALSE(f.dispatch.take_left_release_modifiers());
+
+    const int held = GLFW_MOD_SHIFT | GLFW_MOD_CONTROL;
+    f.dispatch.on_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, held);
+    f.dispatch.on_mouse_button(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, held);
+    f.dispatch.on_key(GLFW_KEY_LEFT_SHIFT, GLFW_RELEASE, GLFW_MOD_CONTROL);
+    f.dispatch.on_mouse_button(GLFW_MOUSE_BUTTON_RIGHT, GLFW_RELEASE, GLFW_MOD_CONTROL);
+    f.deliver();
+    CHECK(f.dispatch.take_left_release_modifiers() == held);
+    CHECK_FALSE(f.dispatch.take_left_release_modifiers());
+}
+
 TEST_CASE("A second press soon after and close by is a ButtonDClick; an ItemList's row hears "
           "OnDoubleClick",
           "[ui][lua][input]") {

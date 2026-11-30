@@ -96,6 +96,9 @@ void UIDispatch::on_mouse_button(i32 button, i32 action, i32 mods, f64 now) {
     }
     if (action == GLFW_RELEASE) buttons_down_ &= static_cast<u8>(~bit);
     else buttons_down_ |= bit;
+    if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE) {
+        left_release_modifiers_ = mods;
+    }
 
     UIEvent e;
     e.type = (action == GLFW_RELEASE) ? UIEventType::BUTTON_RELEASE
@@ -123,6 +126,10 @@ void UIDispatch::on_mouse_button(i32 button, i32 action, i32 mods, f64 now) {
     e.modifiers = mods;
     e.buttons = buttons_down_;
     pending_events_.push_back(e);
+}
+
+std::optional<i32> UIDispatch::take_left_release_modifiers() {
+    return std::exchange(left_release_modifiers_, std::nullopt);
 }
 
 void UIDispatch::on_cursor_pos(f64 x, f64 y) {
