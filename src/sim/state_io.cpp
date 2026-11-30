@@ -26,7 +26,7 @@ namespace osc::sim {
 namespace {
 
 constexpr char kMagic[8] = {'O', 'S', 'C', 'S', 'I', 'M', '0', '1'};
-// Version 87 adds a role march's chosen end facing; 86 marks direct formation waypoints
+// Version 88 adds a role march's per-member stall record; 87 adds a role march's chosen end facing; 86 marks direct formation waypoints
 // in the navigator's end flag byte.
 constexpr u32 kVersion = 88;
                              // 4: jammers' fake blips (M215e); 5: intel handles (M215g);

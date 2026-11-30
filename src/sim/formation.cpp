@@ -581,6 +581,7 @@ void SimState::update_formation_marches() {
         if (march.replan) {
             march.route.clear();
             march.member_progress.clear();
+            march.member_stall.clear();
             march.progress = 0;
             march.column = false;
             march.replan = false;
@@ -619,6 +620,7 @@ void SimState::update_formation_marches() {
                           tick_count_, members.front()->command_queue().front().command_id);
             march.route.clear();
             march.member_progress.clear();
+            march.member_stall.clear();
             march.progress = 0;
             march.column = false;
             continue;
@@ -659,6 +661,7 @@ void SimState::update_formation_marches() {
         f32 slowest = route.length();
         f32 slowest_seated = route.length(); // the same, over the members on the route
         u32 slowest_unit = 0;
+        bool paced = false; // some member set `slowest`
         std::set<u32> assembling;
         for (const auto& seat : seats) {
             auto [tracked, fresh] = march.member_progress.try_emplace(seat.unit->entity_id(), 0);
@@ -670,6 +673,7 @@ void SimState::update_formation_marches() {
                 assembling.insert(seat.unit->entity_id());
                 if (march.progress - spacing < slowest) slowest_unit = seat.unit->entity_id();
                 slowest = std::min(slowest, march.progress - spacing);
+                paced = true;
                 continue;
             }
             f32 progress = *observed;
@@ -698,6 +702,7 @@ void SimState::update_formation_marches() {
             if (progress - seat.along < slowest) slowest_unit = seat.unit->entity_id();
             slowest = std::min(slowest, progress - seat.along);
             slowest_seated = std::min(slowest_seated, progress - seat.along);
+            paced = true;
         }
         // Members still off the route (boxed in at the start, or behind a
         // blocked neighbour) must not hold the rest at the start line for
@@ -715,7 +720,8 @@ void SimState::update_formation_marches() {
         const bool holding = std::any_of(members.begin(), members.end(), [](const Unit* member) {
             return member->deliberately_holding_route() || member->taking_cover();
         });
-        const f32 limit = holding ? march.progress
+        // With every member boxed in nobody paces the march: it stands.
+        const f32 limit = holding || !paced ? march.progress
                                   : std::clamp(slowest + spacing, march.progress, route.length());
         march.progress = std::min(limit, march.progress + pace * static_cast<f32>(SECONDS_PER_TICK));
         const f32 lead = std::min(limit, march.progress + spacing);
