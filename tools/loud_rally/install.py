@@ -257,6 +257,9 @@ def main() -> None:
     write_file(layer / "ui/game/unitview.lua", unitview)
     write_file(layer / "opensupcom_loud_veterancy.lua", (source / "veterancy.lua").read_bytes())
     write_file(layer / "opensupcom_loud_rally.lua", (source / "rally.lua").read_bytes())
+    ground = source / "proving_ground"
+    for name in ("OSC_Proving_Ground_scenario.lua", "OSC_Proving_Ground_script.lua"):
+        write_file(output / "overlay/maps/OSC Proving Ground" / name, (ground / name).read_bytes())
     write_file(output / "init.lua", (source / "init.lua").read_bytes())
 
 
