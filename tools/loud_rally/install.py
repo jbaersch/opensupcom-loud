@@ -138,6 +138,30 @@ BUILDERS_INSERT_BEFORE = {
 """,
 }
 
+# LOUD 8.25, /lua/sim/buffdefinitions.lua, /lua/sim/Unit.lua and
+# /lua/ui/game/unitview.lua. A veterancy level adds more health, and damage
+# and rate of fire; the unit panel lists what the level adds.
+BUFFS_SHA256 = "70d07d547f2d42fc6b47611a4f177c4e0ae26707b117cb0694f8f0d5ffe34ef4"
+BUFFS_INSERT_BEFORE = {
+    1530: """
+import('/lua/opensupcom_loud_veterancy.lua')
+
+""",
+}
+UNIT_SHA256 = "d92de7af5308ea1ed0198310463f7c53366856ea78797adc9274fd75775d0fb9"
+UNIT_INSERT_BEFORE = {
+    4769: """
+        buffTypes = { 'Regen', 'Health', 'VisionRadius', 'Damage', 'RateOfFire' }
+""",
+}
+UNITVIEW_SHA256 = "f352435266b99a1a84c1cdea9fd55329c5bf19d29f50b1442e7a24b5cec97cc3"
+UNITVIEW_INSERT_BEFORE = {
+    510: """
+        bp = import('/lua/opensupcom_loud_veterancy.lua').ShownBlueprint(bp, info)
+
+""",
+}
+
 
 def insert_lines(source: bytes, sha256: str, inserts: dict[int, str], name: str) -> bytes:
     if hashlib.sha256(source).hexdigest() != sha256:
@@ -156,6 +180,13 @@ def patch_land_force(source: bytes) -> bytes:
 def patch_land_builders(source: bytes) -> bytes:
     return insert_lines(source, BUILDERS_SHA256, BUILDERS_INSERT_BEFORE,
                         "lua/AI/AIBuilders/Loud_AI_Factory_Land_Builders.lua")
+
+
+def patch_veterancy(buffs: bytes, unit: bytes, unitview: bytes) -> tuple[bytes, bytes, bytes]:
+    return (insert_lines(buffs, BUFFS_SHA256, BUFFS_INSERT_BEFORE, "lua/sim/buffdefinitions.lua"),
+            insert_lines(unit, UNIT_SHA256, UNIT_INSERT_BEFORE, "lua/sim/Unit.lua"),
+            insert_lines(unitview, UNITVIEW_SHA256, UNITVIEW_INSERT_BEFORE,
+                         "lua/ui/game/unitview.lua"))
 
 
 def write_file(path: Path, data: bytes) -> None:
@@ -184,10 +215,17 @@ def main() -> None:
         platoon = patch_land_force(archive.read("lua/platoon.lua"))
         builders = patch_land_builders(
             archive.read("lua/AI/AIBuilders/Loud_AI_Factory_Land_Builders.lua"))
+        buffs, unit, unitview = patch_veterancy(
+            archive.read("lua/sim/buffdefinitions.lua"), archive.read("lua/sim/Unit.lua"),
+            archive.read("lua/ui/game/unitview.lua"))
     source = Path(__file__).resolve().parent
     layer = output / "overlay/lua"
     write_file(layer / "platoon.lua", platoon)
     write_file(layer / "AI/AIBuilders/Loud_AI_Factory_Land_Builders.lua", builders)
+    write_file(layer / "sim/buffdefinitions.lua", buffs)
+    write_file(layer / "sim/Unit.lua", unit)
+    write_file(layer / "ui/game/unitview.lua", unitview)
+    write_file(layer / "opensupcom_loud_veterancy.lua", (source / "veterancy.lua").read_bytes())
     write_file(layer / "opensupcom_loud_rally.lua", (source / "rally.lua").read_bytes())
     write_file(output / "init.lua", (source / "init.lua").read_bytes())
 
