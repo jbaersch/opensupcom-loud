@@ -15,6 +15,7 @@
 #include <cmath>
 
 #include <lua.h>
+#include <spdlog/spdlog.h>
 
 namespace osc::sim {
 
@@ -511,14 +512,88 @@ Unit* Unit::find_platform(SimContext& ctx) {
              pad.position().z < sim->playable_z0() || pad.position().z > sim->playable_z1()))
             return;
         if (!pad.is_idle_state() || pad.layer() == "Sub" || pad.layer() == "Seabed") return;
-        if (pad.has_category(kCarrier)) {
-            if (pad.transport_has_available_storage()) found = &pad;
-        } else if (const TransportSlots* slots = pad.transport_slots();
-                   slots && slots->has_space_for(transport_class_)) {
-            found = &pad;
-        }
+        if (platform_has_room(pad)) found = &pad;
     });
     return found;
+}
+
+bool Unit::platform_has_room(Unit& pad) const {
+    static const CategoryName kCarrier{"CARRIER"};
+    if (pad.has_category(kCarrier)) return pad.transport_has_available_storage();
+    const TransportSlots* slots = pad.transport_slots();
+    return slots && slots->has_space_for(transport_class_);
+}
+
+namespace {
+/// How far from its buildings an aircraft still counts as at its base.
+constexpr f32 kBaseReach = 80.0f;
+} // namespace
+
+bool Unit::near_own_base(SimContext& ctx) const {
+    static const CategoryName kStructure{"STRUCTURE"};
+    bool near = false;
+    ctx.registry.for_each_unit([&](Entity& e) {
+        if (near || e.destroyed() || !e.is_unit() || e.army() != army()) return;
+        const auto& building = static_cast<const Unit&>(e);
+        if (!building.has_category(kStructure) || building.is_dying() || building.is_being_built())
+            return;
+        const f32 dx = position().x - building.position().x;
+        const f32 dz = position().z - building.position().z;
+        near = dx * dx + dz * dz <= kBaseReach * kBaseReach;
+    });
+    return near;
+}
+
+bool Unit::seek_refuge(SimContext& ctx) {
+    static const CategoryName kStaging{"AIRSTAGINGPLATFORM"};
+    static const CategoryName kFactory{"FACTORY"};
+    if (is_dying() || !is_air_unit() || !ctx.sim) return false;
+    Unit* pad = nullptr;
+    Unit* factory = nullptr;
+    f32 pad_distance = 0, factory_distance = 0;
+    ctx.registry.for_each_unit([&](Entity& e) {
+        if (e.destroyed() || !e.is_unit() || e.army() != army()) return;
+        auto& other = static_cast<Unit&>(e);
+        if (other.is_dying() || other.is_being_built()) return;
+        const f32 dx = position().x - other.position().x;
+        const f32 dz = position().z - other.position().z;
+        const f32 distance = dx * dx + dz * dz;
+        if (other.has_category(kStaging) && other.is_idle_state() && other.layer() != "Sub" &&
+            other.layer() != "Seabed" && platform_has_room(other)) {
+            if (!pad || distance < pad_distance) {
+                pad = &other;
+                pad_distance = distance;
+            }
+        } else if (other.has_category(kFactory) && (!factory || distance < factory_distance)) {
+            factory = &other;
+            factory_distance = distance;
+        }
+    });
+    UnitCommand home;
+    if (pad && has_command_cap("RULEUCC_Dock")) {
+        pad->reset_storage_reservation();
+        home.type = CommandType::Dock;
+        home.target_id = pad->entity_id();
+        home.target_pos = pad->position();
+    } else if (factory) {
+        home.type = CommandType::Move;
+        home.target_pos = factory->position();
+    } else {
+        return false;
+    }
+    // Already on its way there: the order stands.
+    if (!command_queue_.empty()) {
+        const UnitCommand& head = command_queue_.front();
+        const f32 dx = head.target_pos.x - home.target_pos.x;
+        const f32 dz = head.target_pos.z - home.target_pos.z;
+        if (head.type == home.type && dx * dx + dz * dz < 1.0f) return true;
+    }
+    spdlog::debug("Air refuge tick={} unit={} blueprint={} fuel={:.2f} to={} kind={}",
+                  ctx.sim->tick_count(), entity_id(), blueprint_id(), fuel_ratio_,
+                  home.target_id != 0 ? home.target_id : (factory ? factory->entity_id() : 0),
+                  home.type == CommandType::Dock ? "pad" : "factory");
+    ctx.sim->route_command({entity_id()}, home, true);
+    return true;
 }
 
 void Unit::tick_docked(SimContext& ctx, Unit& platform) {

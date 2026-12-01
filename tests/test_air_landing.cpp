@@ -105,6 +105,9 @@ struct World {
                  " Air = {CanFly = true, Winged = true, MaxAirspeed = 15, KMove = 1,"
                  " KMoveDamping = 1, StartTurnDistance = 5, TurnSpeed = 1.5, AutoLandTime = 0},"
                  " Physics = {MotionType = 'RULEUMT_Air', Elevation = 18}}",
+                 "{BlueprintId = 'hangar', Categories = {'STRUCTURE', 'FACTORY'},"
+                 " Defense = {MaxHealth = 100}, SizeX = 2, SizeZ = 2,"
+                 " Footprint = {SizeX = 2, SizeZ = 2}, Physics = {MotionType = 'RULEUMT_None'}}",
                  "{BlueprintId = 'tank', Categories = {'LAND', 'MOBILE'},"
                  " Defense = {MaxHealth = 100}, SizeX = 1, SizeZ = 1,"
                  " Physics = {MotionType = 'RULEUMT_Land'}}",
@@ -121,7 +124,7 @@ struct World {
         lua_pushstring(L, "__osc_unit_script_classes");
         lua_newtable(L);
         for (const char* id :
-             {"plane", "giant", "drone", "ferry", "pod", "fighter", "flier", "tank"}) {
+             {"plane", "giant", "drone", "ferry", "pod", "fighter", "flier", "tank", "hangar"}) {
             lua_pushstring(L, id);
             lua_getglobal(L, "Plain");
             lua_rawset(L, -3);
@@ -177,6 +180,41 @@ struct World {
 };
 
 } // namespace
+
+TEST_CASE("An idle aircraft away from its base flies to its nearest factory instead of landing",
+          "[air_landing]") {
+    World w;
+    osc::sim::GameSetup game;
+    game.scenario = "/maps/test/test_scenario.lua";
+    game.seed = 3;
+    game.options.set_bool("OpenSupComCombatReactions", true);
+    w.sim.set_game_setup(game);
+    Unit* hangar = w.build("hangar", 110.0f, 110.0f);
+    Unit& plane = *w.make("plane", 30.0f, 30.0f);
+    World::move(plane, 40.0f, 40.0f);
+    w.run_until([&] { return plane.command_queue().empty(); }, 400);
+    // Idle and far from any building: a move to the factory, not a landing.
+    const int sent = w.run_until([&] { return !plane.command_queue().empty(); }, 200);
+    CHECK(sent < 200);
+    REQUIRE_FALSE(plane.command_queue().empty());
+    CHECK(plane.command_queue().front().type == osc::sim::CommandType::Move);
+    CHECK(plane.command_queue().front().target_pos.x == hangar->position().x);
+    CHECK(plane.is_air_unit());
+}
+
+TEST_CASE("An idle aircraft at its base still lands", "[air_landing]") {
+    World w;
+    osc::sim::GameSetup game;
+    game.scenario = "/maps/test/test_scenario.lua";
+    game.seed = 3;
+    game.options.set_bool("OpenSupComCombatReactions", true);
+    w.sim.set_game_setup(game);
+    w.build("hangar", 60.0f, 60.0f);
+    Unit& plane = *w.make("plane", 30.0f, 30.0f);
+    World::move(plane, 45.0f, 45.0f);
+    const int landed = w.run_until([&] { return !plane.is_air_unit(); }, 700);
+    CHECK(landed < 700);
+}
 
 TEST_CASE("An idle aircraft lands a second after its orders run out: it reserves its place, "
           "comes down onto it, and is on the land, still",

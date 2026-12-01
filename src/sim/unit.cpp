@@ -3793,6 +3793,15 @@ bool Unit::tick_idle_landing(f64 dt, SimContext& ctx, bool flown) {
     if (!is_air_unit()) {
         return false;
     }
+    // Short of fuel (Moho's refuel threshold, a fifth of a tank) it goes
+    // home on its own, whatever it is doing, unless it is on its way.
+    constexpr f32 kLowFuel = 0.2f;
+    if (sim.combat_reactions_enabled() && sim.army_has_player(army()) && fuel_ratio_ >= 0 &&
+        fuel_ratio_ < kLowFuel &&
+        (sim.tick_count() + entity_id()) % 20 == 0 &&
+        (command_queue_.empty() || command_queue_.front().type != CommandType::Dock)) {
+        if (seek_refuge(ctx)) return true;
+    }
     IdleLanding& land = idle_landing_;
     if (!command_queue_.empty() || navigator_.busy()) {
         // An order: no clock, no landing.
@@ -3833,6 +3842,13 @@ bool Unit::tick_idle_landing(f64 dt, SimContext& ctx, bool flown) {
         if (transport_hover_height_ > 0 && !cargo_ids_.empty()) {
             hover_low(dt, ctx);
             return true;
+        }
+        // Not on open ground away from its base: it goes home first, or
+        // keeps flying (and asks again later) with no place to go.
+        if (sim.combat_reactions_enabled() && sim.army_has_player(army()) && !near_own_base(ctx)) {
+            land.idle_since = now;
+            if (seek_refuge(ctx)) return true;
+            return hold();
         }
         if (!navigator_.air_hold()) {
             navigator_.set_air_hold(air_stop_point());
