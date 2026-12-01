@@ -484,6 +484,19 @@ OrderStep Unit::order_carrier_landing(UnitCommand& cmd, SimContext& ctx) {
     return OrderStep::Next;
 }
 
+bool Unit::platform_available(Unit& pad, const SimContext& ctx) const {
+    static const CategoryName kStaging{"AIRSTAGINGPLATFORM"};
+    if (!pad.has_category(kStaging) || pad.is_dying() || pad.is_being_built() ||
+        !pad.is_idle_state() || pad.layer() == "Sub" || pad.layer() == "Seabed")
+        return false;
+    const SimState* sim = ctx.sim;
+    if (sim && sim->has_playable_rect() &&
+        (pad.position().x < sim->playable_x0() || pad.position().x > sim->playable_x1() ||
+         pad.position().z < sim->playable_z0() || pad.position().z > sim->playable_z1()))
+        return false;
+    return platform_has_room(pad);
+}
+
 Unit* Unit::find_platform(SimContext& ctx) {
     // Moho's thresholds (sim console variables): under a fifth of a tank, or
     // under three quarters of its health. (faf-re's decompile compares the
@@ -496,23 +509,14 @@ Unit* Unit::find_platform(SimContext& ctx) {
     const bool needs = kNeedRefuelThresholdRatio > fuel_ratio_ ||
                        (max_health() > 0 && health() / max_health() < kNeedRepairThresholdRatio);
     if (!needs) return nullptr;
-    static const CategoryName kStaging{"AIRSTAGINGPLATFORM"};
-    static const CategoryName kCarrier{"CARRIER"};
-    const SimState* sim = ctx.sim;
     Unit* found = nullptr;
     ctx.registry.for_each_unit([&](Entity& e) {
         if (found || e.destroyed() || !e.is_unit() || e.army() != army()) return;
         auto& pad = static_cast<Unit&>(e);
-        if (!pad.has_category(kStaging) || pad.is_dying() || pad.is_being_built()) return;
+        if (!platform_available(pad, ctx)) return;
         const f32 dx = position().x - pad.position().x;
         const f32 dz = position().z - pad.position().z;
-        if (std::sqrt(dx * dx + dz * dz) > pad.staging_rules_.scan_radius) return;
-        if (sim && sim->has_playable_rect() &&
-            (pad.position().x < sim->playable_x0() || pad.position().x > sim->playable_x1() ||
-             pad.position().z < sim->playable_z0() || pad.position().z > sim->playable_z1()))
-            return;
-        if (!pad.is_idle_state() || pad.layer() == "Sub" || pad.layer() == "Seabed") return;
-        if (platform_has_room(pad)) found = &pad;
+        if (std::sqrt(dx * dx + dz * dz) <= pad.staging_rules_.scan_radius) found = &pad;
     });
     return found;
 }
@@ -545,7 +549,6 @@ bool Unit::near_own_base(SimContext& ctx) const {
 }
 
 bool Unit::seek_refuge(SimContext& ctx) {
-    static const CategoryName kStaging{"AIRSTAGINGPLATFORM"};
     static const CategoryName kFactory{"FACTORY"};
     if (is_dying() || !is_air_unit() || !ctx.sim) return false;
     Unit* pad = nullptr;
@@ -554,17 +557,16 @@ bool Unit::seek_refuge(SimContext& ctx) {
     ctx.registry.for_each_unit([&](Entity& e) {
         if (e.destroyed() || !e.is_unit() || e.army() != army()) return;
         auto& other = static_cast<Unit&>(e);
-        if (other.is_dying() || other.is_being_built()) return;
         const f32 dx = position().x - other.position().x;
         const f32 dz = position().z - other.position().z;
         const f32 distance = dx * dx + dz * dz;
-        if (other.has_category(kStaging) && other.is_idle_state() && other.layer() != "Sub" &&
-            other.layer() != "Seabed" && platform_has_room(other)) {
+        if (platform_available(other, ctx)) {
             if (!pad || distance < pad_distance) {
                 pad = &other;
                 pad_distance = distance;
             }
-        } else if (other.has_category(kFactory) && (!factory || distance < factory_distance)) {
+        } else if (other.has_category(kFactory) && !other.is_dying() && !other.is_being_built() &&
+                   (!factory || distance < factory_distance)) {
             factory = &other;
             factory_distance = distance;
         }
@@ -575,10 +577,12 @@ bool Unit::seek_refuge(SimContext& ctx) {
         home.type = CommandType::Dock;
         home.target_id = pad->entity_id();
         home.target_pos = pad->position();
-    } else if (factory) {
+    } else if (factory && !near_own_base(ctx)) {
         home.type = CommandType::Move;
         home.target_pos = factory->position();
     } else {
+        // Already at a base without a usable pad: keep its orders, or land
+        // there when idle. A fresh Move every fuel check would abort descent.
         return false;
     }
     // Already on its way there: the order stands.

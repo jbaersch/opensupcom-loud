@@ -12,6 +12,7 @@
 #include "lua/sim_bindings.hpp"
 #include "map/heightmap.hpp"
 #include "map/terrain.hpp"
+#include "sim/bone_data.hpp"
 #include "sim/occupancy.hpp"
 #include "sim/saved_game.hpp"
 #include "sim/sim_snapshot.hpp"
@@ -108,6 +109,9 @@ struct World {
                  "{BlueprintId = 'hangar', Categories = {'STRUCTURE', 'FACTORY'},"
                  " Defense = {MaxHealth = 100}, SizeX = 2, SizeZ = 2,"
                  " Footprint = {SizeX = 2, SizeZ = 2}, Physics = {MotionType = 'RULEUMT_None'}}",
+                 "{BlueprintId = 'pad', Categories = {'STRUCTURE', 'AIRSTAGINGPLATFORM'},"
+                 " Defense = {MaxHealth = 100}, SizeX = 2, SizeZ = 2,"
+                 " Footprint = {SizeX = 2, SizeZ = 2}, Physics = {MotionType = 'RULEUMT_None'}}",
                  "{BlueprintId = 'tank', Categories = {'LAND', 'MOBILE'},"
                  " Defense = {MaxHealth = 100}, SizeX = 1, SizeZ = 1,"
                  " Physics = {MotionType = 'RULEUMT_Land'}}",
@@ -124,7 +128,8 @@ struct World {
         lua_pushstring(L, "__osc_unit_script_classes");
         lua_newtable(L);
         for (const char* id :
-             {"plane", "giant", "drone", "ferry", "pod", "fighter", "flier", "tank", "hangar"}) {
+             {"plane", "giant", "drone", "ferry", "pod", "fighter", "flier", "tank", "hangar",
+              "pad"}) {
             lua_pushstring(L, id);
             lua_getglobal(L, "Plain");
             lua_rawset(L, -3);
@@ -172,6 +177,21 @@ struct World {
         u.push_command(cmd, true);
     }
 
+    void enable_player_reactions() {
+        osc::sim::GameSetup game;
+        game.scenario = "/maps/test/test_scenario.lua";
+        game.seed = 3;
+        game.options.set_bool("OpenSupComCombatReactions", true);
+        sim.set_game_setup(game);
+        sim.set_command_source(0, 0, true);
+    }
+
+    static void low_fuel(Unit& u) {
+        u.set_fuel_use_time(100.0f);
+        u.set_fuel_recharge_rate(5.0f);
+        u.set_fuel_ratio(0.1f);
+    }
+
     int run_until(const std::function<bool()>& done, int limit) {
         int t = 0;
         for (; t < limit && !done(); ++t) sim.tick();
@@ -184,12 +204,8 @@ struct World {
 TEST_CASE("An idle aircraft away from its base flies to its nearest factory instead of landing",
           "[air_landing]") {
     World w;
-    osc::sim::GameSetup game;
-    game.scenario = "/maps/test/test_scenario.lua";
-    game.seed = 3;
-    game.options.set_bool("OpenSupComCombatReactions", true);
-    w.sim.set_game_setup(game);
-    Unit* hangar = w.build("hangar", 110.0f, 110.0f);
+    w.enable_player_reactions();
+    Unit* hangar = w.make("hangar", 110.0f, 110.0f);
     Unit& plane = *w.make("plane", 30.0f, 30.0f);
     World::move(plane, 40.0f, 40.0f);
     w.run_until([&] { return plane.command_queue().empty(); }, 400);
@@ -204,16 +220,80 @@ TEST_CASE("An idle aircraft away from its base flies to its nearest factory inst
 
 TEST_CASE("An idle aircraft at its base still lands", "[air_landing]") {
     World w;
-    osc::sim::GameSetup game;
-    game.scenario = "/maps/test/test_scenario.lua";
-    game.seed = 3;
-    game.options.set_bool("OpenSupComCombatReactions", true);
-    w.sim.set_game_setup(game);
-    w.build("hangar", 60.0f, 60.0f);
+    w.enable_player_reactions();
+    w.make("hangar", 60.0f, 60.0f);
     Unit& plane = *w.make("plane", 30.0f, 30.0f);
     World::move(plane, 45.0f, 45.0f);
     const int landed = w.run_until([&] { return !plane.is_air_unit(); }, 700);
     CHECK(landed < 700);
+}
+
+TEST_CASE("Low fuel at a base without a pad leaves an idle aircraft to land", "[air_landing]") {
+    World w;
+    w.enable_player_reactions();
+    w.make("hangar", 60.0f, 60.0f);
+    Unit& plane = *w.make("plane", 45.0f, 45.0f);
+    World::low_fuel(plane);
+    bool factory_move = false;
+    const int landed = w.run_until(
+        [&] {
+            factory_move = factory_move || !plane.command_queue().empty();
+            return !plane.is_air_unit();
+        },
+        700);
+    CHECK(landed < 700);
+    CHECK_FALSE(factory_move);
+}
+
+TEST_CASE("Low fuel away from base sends an aircraft to its factory, where it lands",
+          "[air_landing]") {
+    World w;
+    w.enable_player_reactions();
+    Unit* hangar = w.make("hangar", 110.0f, 110.0f);
+    Unit& plane = *w.make("plane", 30.0f, 30.0f);
+    World::low_fuel(plane);
+    const int sent = w.run_until([&] { return !plane.command_queue().empty(); }, 40);
+    CHECK(sent < 40);
+    REQUIRE_FALSE(plane.command_queue().empty());
+    CHECK(plane.command_queue().front().type == osc::sim::CommandType::Move);
+    CHECK(plane.command_queue().front().target_pos.x == hangar->position().x);
+    const int landed = w.run_until([&] { return !plane.is_air_unit(); }, 700);
+    CHECK(landed < 700);
+    CHECK(plane.command_queue().empty());
+}
+
+TEST_CASE("Low fuel sends an aircraft with a free staging platform to Dock there",
+          "[air_landing]") {
+    osc::sim::BoneData skeleton;
+    skeleton.bones.push_back({"root", {}, {}, -1, {}, {}});
+    osc::sim::BoneInfo point;
+    point.name = "Attachpoint01";
+    point.parent_index = 0;
+    point.world_position = {0.0f, 1.0f, 0.0f};
+    skeleton.bones.push_back(point);
+    World w;
+    w.enable_player_reactions();
+    Unit* pad = w.make("pad", 60.0f, 60.0f);
+    pad->set_bone_data(&skeleton);
+    pad->add_command_cap("RULEUCC_Transport");
+    Unit& plane = *w.make("plane", 30.0f, 30.0f);
+    plane.set_air_class(true);
+    plane.add_command_cap("RULEUCC_Dock");
+    plane.add_command_cap("RULEUCC_CallTransport");
+    osc::sim::UnitCommand dock;
+    dock.type = osc::sim::CommandType::Dock;
+    dock.target_id = pad->entity_id();
+    dock.target_pos = pad->position();
+    CHECK(pad->is_idle_state());
+    REQUIRE(pad->transport_slots());
+    CHECK(pad->transport_slots()->has_space_for(plane.transport_class()));
+    CHECK(w.sim.takes_command(plane, dock, true));
+    World::low_fuel(plane);
+    const int sent = w.run_until([&] { return !plane.command_queue().empty(); }, 40);
+    CHECK(sent < 40);
+    REQUIRE_FALSE(plane.command_queue().empty());
+    CHECK(plane.command_queue().front().type == osc::sim::CommandType::Dock);
+    CHECK(plane.command_queue().front().target_id == pad->entity_id());
 }
 
 TEST_CASE("An idle aircraft lands a second after its orders run out: it reserves its place, "

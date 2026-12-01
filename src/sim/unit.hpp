@@ -1754,12 +1754,16 @@ private:
     /// Unit::FindPlatform): the first of its army's idle staging platforms
     /// in reach with room for it; null when it needs none or finds none.
     Unit* find_platform(SimContext& ctx);
-    /// Whether `pad` has room for this aircraft (the check find_platform makes).
+    /// Whether this aircraft can use `pad`: an idle, finished staging platform
+    /// above water, inside the playable area, with room for it.
+    bool platform_available(Unit& pad, const SimContext& ctx) const;
+    /// Whether `pad` has room for this aircraft.
     bool platform_has_room(Unit& pad) const;
     /// An aircraft away from its base (no building of its army within a base's
     /// reach) or short of fuel sends itself home: to the nearest idle staging
-    /// platform of its army with room, else to its nearest factory. False when
-    /// it has no such place.
+    /// platform of its army with room, else to its nearest factory when away.
+    /// False at a base without a usable pad (an idle aircraft lands there), or
+    /// with no place to go.
     bool seek_refuge(SimContext& ctx);
     /// Some building of its army within a base's reach of it.
     bool near_own_base(SimContext& ctx) const;
