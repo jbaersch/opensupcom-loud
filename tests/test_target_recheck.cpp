@@ -79,6 +79,52 @@ struct RecheckScene {
 
 } // namespace
 
+TEST_CASE("A stationary weapon switches from tracking to a target it can shoot",
+          "[weapon][target-recheck]") {
+    RecheckScene s;
+    s.owner->set_motion_type("RULEUMT_None");
+    s.weapon->tracking_radius = 1.2f;
+    s.weapon->always_recheck_target = false;
+    auto& tracked = s.unit(1, 64, 110);
+    tracked.add_category("TOP");
+
+    s.update();
+    REQUIRE(s.weapon->target_entity_id == tracked.entity_id());
+    REQUIRE_FALSE(s.weapon->in_firing_range(*s.owner, tracked));
+    for (int i = 0; i < 5; ++i) s.update();
+    CHECK(s.weapon->target_entity_id == tracked.entity_id());
+
+    bool explicit_target = false;
+    SECTION("Automatic acquisition") {}
+    SECTION("A script deliberately selects the tracked unit") {
+        s.weapon->set_target_entity(tracked.entity_id());
+        explicit_target = true;
+    }
+    auto& nearby = s.unit(1, 64, 102);
+    REQUIRE(s.weapon->in_firing_range(*s.owner, nearby));
+    for (int i = 0; i < 4; ++i) s.update();
+    CHECK(s.weapon->target_entity_id == tracked.entity_id());
+    s.update();
+    CHECK(s.weapon->target_entity_id == (explicit_target ? tracked.entity_id() : nearby.entity_id()));
+}
+
+TEST_CASE("A stationary weapon still rechecks priorities between tracking-only targets",
+          "[weapon][target-recheck]") {
+    RecheckScene s;
+    s.owner->set_motion_type("RULEUMT_None");
+    s.weapon->tracking_radius = 1.2f;
+    const auto& tracked = s.unit(1, 64, 110);
+    s.update();
+    REQUIRE(s.weapon->target_entity_id == tracked.entity_id());
+    REQUIRE_FALSE(s.weapon->in_firing_range(*s.owner, tracked));
+
+    auto& higher_priority = s.unit(1, 64, 109);
+    higher_priority.add_category("TOP");
+    REQUIRE_FALSE(s.weapon->in_firing_range(*s.owner, higher_priority));
+    for (int i = 0; i < 5; ++i) s.update();
+    CHECK(s.weapon->target_entity_id == higher_priority.entity_id());
+}
+
 TEST_CASE("A top-priority target survives a nearer or better-aligned equal-priority candidate",
           "[weapon][target-recheck]") {
     RecheckScene s;
@@ -255,4 +301,21 @@ TEST_CASE("Weapon acquisition filters enemies with the existing directed and nul
     s.weapon->fire_clock = 1000;
     s.weapon->update(*s.owner, s.registry, nullptr, diplomacy);
     CHECK(s.weapon->target_entity_id == expected);
+}
+
+TEST_CASE("A weapon that unpacks to fire drops its target while its unit has a move order",
+          "[weapon][target-recheck]") {
+    RecheckScene s;
+    auto& enemy = s.unit(1, 64, 90);
+    s.owner->set_need_unpack(true);
+    s.update();
+    REQUIRE(s.weapon->target_entity_id == enemy.entity_id());
+    osc::sim::UnitCommand move;
+    move.type = osc::sim::CommandType::Move;
+    move.target_pos = {64, 10, 20};
+    s.owner->push_command(move, true);
+    s.update();
+    CHECK(s.weapon->target_entity_id == 0);
+    for (int i = 0; i < 10; ++i) s.update();
+    CHECK(s.weapon->target_entity_id == 0);
 }

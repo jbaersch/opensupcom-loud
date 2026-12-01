@@ -376,11 +376,13 @@ void mix_command(Fnv& orders, const UnitCommand& cmd, bool need_unpack) {
     // An order a NeedUnpack unit has begun (its pack-up done), only
     // then: other units' orders hash as before.
     if (cmd.begun && need_unpack) orders.mix(0x4245474eu); // "BEGN"
+    if (cmd.from_weapon_auto) orders.mix(0x4155544fu); // "AUTO"
     // A guard's fight and its way home, only then.
     if (cmd.from_guard || cmd.guard_returning) {
         orders.mix(0x47415244u); // "GARD"
         orders.mix((cmd.from_guard ? 1u : 0u) | (cmd.guard_returning ? 2u : 0u));
     }
+    if (cmd.from_station_assist) orders.mix(0x53544153u); // "STAS"
     // A guard's or patrol's fight's leash, only once it has one.
     const Vector3& anchor = cmd.leash_anchor_pos;
     if (cmd.leash_armed || cmd.leash_anchor_id != 0 || anchor.x != 0 || anchor.y != 0 ||
@@ -417,6 +419,11 @@ void mix_command(Fnv& orders, const UnitCommand& cmd, bool need_unpack) {
         orders.mix_f32(cmd.speed_cap);
         orders.mix_f32(cmd.facing);
         mix_str(orders, cmd.formation);
+    }
+    if (cmd.formed && is_role_formation(cmd.formation) &&
+        (cmd.type == CommandType::Move || cmd.type == CommandType::AggressiveMove)) {
+        mix_vec(orders, cmd.formation_center);
+        mix_vec(orders, cmd.slot_offset);
     }
     // A FormAttack, and its slot until it is dropped, only then.
     if (cmd.form_attack) {
@@ -480,10 +487,21 @@ void mix_orders(Fnv& orders, const Unit& u) {
 
 /// A unit's movement: its navigator, velocity, heading and height, and
 /// Moho pathing's state when it is on.
-void mix_navigation(Fnv& navigation, const Unit& u, bool moho_pathing) {
+void mix_navigation(Fnv& navigation, const Unit& u, bool moho_pathing, bool combat_reactions) {
     navigation.mix(u.entity_id());
+    if (u.standoff_order() != 0) {
+        navigation.mix(0x5354414eu); // "STAN"
+        navigation.mix(u.standoff_order());
+    }
+    if (u.formation_yield_for() != 0) {
+        navigation.mix(0x5949454cu); // "YIEL"
+        navigation.mix(u.formation_yield_for());
+        navigation.mix(u.formation_yield_order());
+    }
     navigation.mix(static_cast<u64>(u.navigator().status()));
+    if (u.navigator().following_formation_waypoint()) navigation.mix(0x464d5750u); // "FMWP"
     mix_vec(navigation, u.navigator().goal());
+    if (combat_reactions) u.fingerprint_combat_tactics(navigation);
     mix_vec(navigation, u.velocity());
     navigation.mix_f32(u.heading());
     navigation.mix_f32(u.elevation_target());
@@ -498,7 +516,8 @@ void mix_navigation(Fnv& navigation, const Unit& u, bool moho_pathing) {
 /// may change, and its aim spot.
 void mix_weapon(Fnv& weapons, const Weapon& w) {
     weapons.mix(w.target_entity_id);
-    weapons.mix((w.has_ground_target ? 1u : 0u) | (w.enabled ? 2u : 0u));
+    weapons.mix((w.has_ground_target ? 1u : 0u) | (w.enabled ? 2u : 0u) |
+                (w.automatic_target ? 4u : 0u));
     if (w.has_ground_target) mix_vec(weapons, w.ground_target);
     weapons.mix(w.fire_clock);
     // When it next looks for a target.
@@ -547,6 +566,39 @@ SimState::ChecksumParts SimState::checksum_parts() const {
 
     Fnv armies;
     armies.mix(tick_count_);
+    if (standoff_enabled_) armies.mix(0x5354414eu); // "STAN"
+    if (role_formations_enabled_) armies.mix(0x524f4c45u); // "ROLE"
+    if (combat_reactions_enabled_) armies.mix(0x434f4d42u); // "COMB"
+    if (patrol_work_enabled_) armies.mix(0x5054524cu); // "PTRL"
+    if (!role_marches_.empty()) {
+        armies.mix(role_marches_.size());
+        for (const auto& [key, march] : role_marches_) {
+            const auto [id, x, z] = key;
+            armies.mix(id);
+            armies.mix_f32(x);
+            armies.mix_f32(z);
+            armies.mix_f32(march.progress);
+            armies.mix(march.retry_tick);
+            armies.mix(march.column);
+            armies.mix(march.replan);
+            armies.mix(march.partial);
+            armies.mix(march.threat_chosen);
+            armies.mix_f32(march.threat_turn);
+            armies.mix(march.route.size());
+            for (const auto& point : march.route) mix_vec(armies, point);
+            armies.mix(march.member_progress.size());
+            for (const auto& [member, progress] : march.member_progress) {
+                armies.mix(member);
+                armies.mix_f32(progress);
+            }
+            armies.mix(march.member_stall.size());
+            for (const auto& [member, stall] : march.member_stall) {
+                armies.mix(member);
+                mix_vec(armies, stall.at);
+                armies.mix(stall.since);
+            }
+        }
+    }
     for (const auto& a : armies_) mix_army(armies, *a);
     // The jammers' fakes each army holds, only where any: their places
     // about their jammers and which it knows fake (a known fake adds no
@@ -581,7 +633,7 @@ SimState::ChecksumParts SimState::checksum_parts() const {
         mix_unit_script_state(units, u, scratch);
         mix_unit_work(units, u);
         mix_orders(orders, u);
-        mix_navigation(navigation, u, moho_pathing_);
+        mix_navigation(navigation, u, moho_pathing_, combat_reactions_enabled_);
         weapons.mix(e.entity_id());
         for (const auto& w : u.weapons()) mix_weapon(weapons, *w);
     });

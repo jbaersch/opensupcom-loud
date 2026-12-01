@@ -75,6 +75,17 @@ osc::u32 g_rng_trace_to = 0xFFFFFFFFu;
 /// 4c-2c; see SimState::moho_pathing). A development switch, off by default;
 /// its setup records it, so its replays and saves play back with it.
 bool g_moho_pathing = false;
+LocalTacticsOptions g_local_tactics;
+
+void apply_local_tactics(sim::GameSetup& setup) {
+    if (g_local_tactics.standoff) setup.options.set_bool("OpenSupComStandoff", true);
+    if (g_local_tactics.reactions) setup.options.set_bool("OpenSupComCombatReactions", true);
+    if (g_local_tactics.formations) setup.options.set_bool("OpenSupComRoleFormations", true);
+    if (g_local_tactics.loud_ai_staging && !lua::mp_net_state().transport_ready)
+        setup.options.set_bool("OpenSupComLoudAIStaging", true);
+    if (g_local_tactics.patrol_work && !lua::mp_net_state().transport_ready)
+        setup.options.set_bool("OpenSupComPatrolWork", true);
+}
 
 /// The pathing a recorded game (a replay, or a save's history) plays with:
 /// the one it records (replay format 16 on), whatever the switch says; an

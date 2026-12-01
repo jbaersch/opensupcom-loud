@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "blueprints/blueprint_store.hpp"
 #include "lua/lua_state.hpp"
@@ -8,6 +9,7 @@
 #include "map/terrain.hpp"
 #include "renderer/input_handler.hpp"
 #include "sim/army_brain.hpp"
+#include "sim/formation.hpp"
 #include "sim/manipulator.hpp"
 #include "sim/navigator.hpp"
 #include "sim/prop.hpp"
@@ -63,6 +65,12 @@ Unit* walker(SimState& sim, osc::f32 x, osc::f32 z) {
     auto* raw = u.get();
     sim.entity_registry().register_entity(std::move(u));
     return raw;
+}
+
+void set_land_footprint(Unit& unit) {
+    unit.set_motion_type("RULEUMT_Land");
+    unit.set_footprints({.main = {.size_x = 1, .size_z = 1,
+        .caps = osc::blueprints::occupancy::kLand, .max_slope = 0.75f}});
 }
 
 osc::sim::UnitCommand patrol(osc::f32 x, osc::f32 z, osc::u32 id) {
@@ -458,6 +466,106 @@ TEST_CASE("A patrolling engineer repairs a damaged ally only with both stores ne
           std::vector<osc::u32>{ally->entity_id()});
 }
 
+TEST_CASE("Local patrol work repairs or finishes a funded structure and resumes patrol", "[patrol]") {
+    osc::lua::LuaState lua;
+    REQUIRE(lua.do_string(R"(
+        __blueprints = { patrol_site = { Economy = {
+            BuildTime = 15, BuildCostMass = 100, BuildCostEnergy = 100 } } }
+    )").ok());
+    SimState sim(lua.raw(), nullptr);
+    flat(sim);
+    two_armies(sim);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComPatrolWork", true);
+    sim.set_game_setup(setup);
+    sim.set_command_source(0, 0, true);
+    auto* worker = engineer(sim, 10, 10);
+    worker->add_category("REPAIR");
+    worker->set_build_rate(10);
+    worker->set_max_build_distance(10);
+    worker->set_guard_scan_radius(8);
+    auto* target = still(sim, 0, 14, 12);
+    target->add_category("STRUCTURE");
+    target->set_unit_id("patrol_site");
+    target->set_health(50);
+    worker->push_command(patrol(90, 10, 1), true);
+    store(sim, 900, 100);
+
+    SECTION("Repairs a damaged structure without full storage") {}
+    SECTION("A commander finishes an unfinished structure even at full hull health") {
+        worker->add_category("COMMAND");
+        target->set_health(100);
+        target->set_fraction_complete(0.5f);
+        target->set_is_being_built(true);
+    }
+    SECTION("Does not queue work with no energy to spend") {
+        store(sim, 900, 0);
+        CHECK(break_offs(sim, *worker, CommandType::Repair, 12).empty());
+        return;
+    }
+    SECTION("Does not abandon patrol to help a structure outside the local scan") {
+        target->set_position({35, 0, 12});
+        target->place_now();
+        CHECK(break_offs(sim, *worker, CommandType::Repair, 12).empty());
+        return;
+    }
+    SECTION("Keeps walking when a damaged structure is across impassable water") {
+        constexpr int map_size = 128;
+        constexpr int height_samples = map_size + 1;
+        std::vector<osc::u16> heights(height_samples * height_samples, 10);
+        for (int z = 0; z < height_samples; ++z) {
+            for (int x = 13; x <= 19; ++x) heights[z * height_samples + x] = 0;
+        }
+        osc::map::Heightmap terrain(map_size, map_size, 1.0f, std::move(heights));
+        sim.set_terrain(std::make_unique<osc::map::Terrain>(std::move(terrain), 5.0f, true));
+        sim.build_pathfinding_grid();
+        set_land_footprint(*worker);
+        worker->set_layer("Land");
+        worker->set_max_build_distance(2);
+        worker->set_guard_scan_radius(20);
+        worker->push_command(patrol(10, 50, 1), true);
+        target->set_position({23, 0, 12});
+        target->place_now();
+        CHECK(break_offs(sim, *worker, CommandType::Repair, 12).empty());
+        CHECK(worker->position().z > 11);
+        return;
+    }
+    SECTION("Resumes patrol when a worker occupies the planned repair stance") {
+        setup.options.set_bool("OpenSupComRoleFormations", true);
+        sim.set_game_setup(setup);
+        set_land_footprint(*worker);
+        worker->set_layer("Land");
+        worker->set_max_build_distance(2);
+        worker->set_guard_scan_radius(25);
+        worker->set_collision_shape({.type = osc::sim::CollisionShapeType::SPHERE, .sx = 0.5f});
+        worker->push_command(patrol(10, 50, 1), true);
+        target->set_position({25, 0, 12});
+        target->place_now();
+        for (int tick = 0; tick < 12 && !worker->navigator().busy(); ++tick) sim.tick();
+        REQUIRE(worker->command_queue().front().type == CommandType::Repair);
+        REQUIRE(worker->navigator().busy());
+        const auto stance = worker->navigator().goal();
+        auto* blocker = walker(sim, stance.x, stance.z);
+        set_land_footprint(*blocker);
+        blocker->set_layer("Land");
+        blocker->set_collision_shape({.type = osc::sim::CollisionShapeType::SPHERE, .sx = 0.7f});
+        for (int tick = 0; tick < 30; ++tick) sim.tick();
+        CHECK(target->health() == 50);
+        REQUIRE_FALSE(worker->command_queue().empty());
+        CHECK(worker->command_queue().front().type == CommandType::Patrol);
+        CHECK(worker->position().z > 11);
+        return;
+    }
+
+    CHECK(break_offs(sim, *worker, CommandType::Repair, 12) ==
+          std::vector<osc::u32>{target->entity_id()});
+    for (int tick = 0; tick < 70; ++tick) sim.tick();
+    CHECK(target->health() == target->max_health());
+    CHECK_FALSE(target->is_being_built());
+    REQUIRE_FALSE(worker->command_queue().empty());
+    CHECK(worker->command_queue().front().type == CommandType::Patrol);
+}
+
 TEST_CASE("A patrolling engineer leaves a prop of a resource it has no room for", "[patrol]") {
     LuaGuard g;
     SimState sim(g.L, nullptr);
@@ -654,6 +762,286 @@ TEST_CASE("An attack-move goes for an enemy near its route, then ends where it a
     CHECK(tank->position().x > 95.0f);
 }
 
+TEST_CASE("Standoff preserves a guarded route and leaves manual movement alone", "[standoff]") {
+    bool enabled = true;
+    bool visible = true;
+    bool retreat = false;
+    CommandType type = CommandType::AggressiveMove;
+    SECTION("Auto advance holds outside the defense") {}
+    SECTION("The same advance crosses with the game option off") { enabled = false; }
+    SECTION("An unseen defense does not change the order") { visible = false; }
+    SECTION("An explicit move crosses") { type = CommandType::Move; }
+    SECTION("An order can leave the envelope") { retreat = true; }
+
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    flat(sim);
+    two_armies(sim);
+    sim.build_intel_grids();
+    sim.set_fog_of_war(visible ? "none" : "explored");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComStandoff", enabled);
+    sim.set_game_setup(std::move(setup));
+
+    const osc::f32 trail = retreat ? 11.0f : 10.0f;
+    Unit* tank = walker(sim, retreat ? 53.0f : 10.0f, trail);
+    tank->set_motion_type("RULEUMT_Land");
+    tank->set_drive({.max_accel = 50, .max_brake = 5});
+    tank->set_max_health(100000);
+    tank->set_health(100000);
+    tank->set_guard_scan_radius(5);
+    auto tank_gun = std::make_unique<osc::sim::Weapon>();
+    tank_gun->max_range = 5;
+    tank_gun->damage = 1;
+    tank->add_weapon(std::move(tank_gun));
+
+    Unit* defense = still(sim, 1, 72.0f, retreat ? trail : 14.0f);
+    defense->set_immobile(true);
+    auto defense_gun = std::make_unique<osc::sim::Weapon>();
+    defense_gun->max_range = 25;
+    defense_gun->damage = 1;
+    defense->add_weapon(std::move(defense_gun));
+
+    osc::sim::UnitCommand order;
+    order.type = type;
+    order.target_pos = {retreat ? 21.0f : 100.0f, 0, trail};
+    order.command_id = 17;
+    tank->push_command(order, true);
+    for (int tick = 0; tick < 260; ++tick) sim.tick();
+
+    if (retreat) {
+        CHECK(tank->position().x < 22);
+    } else if (enabled && visible && type == CommandType::AggressiveMove) {
+        CHECK(tank->position().x > 40);
+        CHECK(tank->position().x < 48);
+        REQUIRE_FALSE(tank->command_queue().empty());
+        CHECK(tank->command_queue().front().command_id == order.command_id);
+        sim.entity_registry().unregister_entity(defense->entity_id());
+        for (int tick = 0; tick < 350; ++tick) sim.tick();
+        CHECK(tank->position().x > 95);
+    } else if (type == CommandType::Move) {
+        CHECK(tank->position().x > 95);
+    } else {
+        // A stock attack-move may stop to fight when it discovers the turret.
+        CHECK(tank->position().x > 60);
+    }
+}
+
+TEST_CASE("Fight Back takes real hostile damage, holds the order, and yields to Insist",
+          "[bar-tactics]") {
+    const bool firm = GENERATE(false, true);
+    osc::lua::LuaState lua;
+    SimState sim(lua.raw(), nullptr);
+    osc::lua::register_moho_bindings(lua, sim);
+    osc::lua::register_sim_bindings(lua, sim);
+    flat(sim);
+    two_armies(sim);
+    sim.build_intel_grids();
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComCombatReactions", true);
+    sim.set_game_setup(std::move(setup));
+
+    Unit* tank = walker(sim, 12, 12);
+    tank->set_motion_type("RULEUMT_Land");
+    tank->set_max_health(1000);
+    tank->set_health(1000);
+    auto weapon = std::make_unique<osc::sim::Weapon>();
+    weapon->max_range = 10;
+    weapon->damage = 1;
+    tank->add_weapon(std::move(weapon));
+    Unit* attacker = still(sim, 1, 20, 12);
+    const auto global = [&](const char* name, Unit* unit) {
+        auto* L = lua.raw();
+        lua_newtable(L);
+        lua_pushstring(L, "_c_object");
+        lua_pushlightuserdata(L, unit);
+        lua_rawset(L, -3);
+        lua_setglobal(L, name);
+    };
+    global("reaction_tank", tank);
+    global("reaction_attacker", attacker);
+
+    osc::sim::UnitCommand move;
+    move.type = CommandType::Move;
+    move.target_pos = {88, 0, 12};
+    for (int i = 0; i < (firm ? 3 : 1); ++i) {
+        sim.set_human_input_active(true);
+        sim.route_player_command({tank->entity_id()}, move, true);
+        sim.set_human_input_active(false);
+        sim.tick();
+    }
+    REQUIRE_FALSE(tank->command_queue().empty());
+    const auto oid = tank->command_queue().front().command_id;
+    REQUIRE(lua.do_string(
+        "moho.entity_methods.AdjustHealth(reaction_tank, reaction_attacker, -25)").ok());
+    CHECK(tank->retaliation_target() == 0);
+    REQUIRE(lua.do_string(
+        "moho.entity_methods.AdjustHealth(reaction_tank, reaction_attacker, -25)").ok());
+    CHECK(tank->health() == 950);
+    CHECK(tank->retaliation_target() == (firm ? 0 : attacker->entity_id()));
+    sim.tick();
+    REQUIRE_FALSE(tank->command_queue().empty());
+    CHECK(tank->command_queue().front().command_id == oid);
+    CHECK(tank->deliberately_holding_route() == !firm);
+    sim.entity_registry().unregister_entity(attacker->entity_id());
+    for (int i = 0; i < 80; ++i) sim.tick();
+    CHECK(tank->position().x > 30);
+}
+
+TEST_CASE("Take Cover keeps the move queued and resumes after the fire stops",
+          "[bar-tactics]") {
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    flat(sim);
+    two_armies(sim);
+    sim.build_intel_grids();
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComCombatReactions", true);
+    sim.set_game_setup(std::move(setup));
+
+    Unit* tank = walker(sim, 35, 11);
+    tank->set_motion_type("RULEUMT_Land");
+    tank->set_max_health(1000);
+    tank->set_health(1000);
+    auto gun = std::make_unique<osc::sim::Weapon>();
+    gun->max_range = 5;
+    gun->damage = 1;
+    tank->add_weapon(std::move(gun));
+    Unit* far = still(sim, 1, 61, 11);
+    Unit* provider = still(sim, 0, 25, 11);
+    auto shield = std::make_unique<osc::sim::Shield>();
+    shield->owner_id = provider->entity_id();
+    shield->size = 8;
+    shield->is_on = true;
+    const auto shield_id = sim.entity_registry().register_entity(std::move(shield));
+    provider->set_shield_entity_id(shield_id);
+
+    osc::sim::UnitCommand move;
+    move.type = CommandType::Move;
+    move.target_pos = {90, 0, 11};
+    move.command_id = 25;
+    tank->push_command(move, true);
+    tank->observe_combat_hit(*far, 25, sim);
+    tank->observe_combat_hit(*far, 25, sim);
+    for (int i = 0; i < 55; ++i) sim.tick();
+    CHECK(tank->position().x < 32);
+    REQUIRE_FALSE(tank->command_queue().empty());
+    CHECK(tank->command_queue().front().command_id == 25);
+    for (int i = 0; i < 170; ++i) sim.tick();
+    CHECK(tank->position().x > 65);
+}
+
+TEST_CASE("An idle AI unit takes cover from fire it cannot answer, one with an order does not",
+          "[bar-tactics]") {
+    const bool ordered = GENERATE(false, true);
+    CAPTURE(ordered);
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    flat(sim);
+    two_armies(sim);
+    sim.build_intel_grids();
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComCombatReactions", true);
+    sim.set_game_setup(std::move(setup));
+
+    Unit* tank = walker(sim, 35, 11);
+    tank->set_army(1);
+    tank->set_motion_type("RULEUMT_Land");
+    tank->set_max_health(1000);
+    tank->set_health(1000);
+    auto gun = std::make_unique<osc::sim::Weapon>();
+    gun->max_range = 5;
+    gun->damage = 1;
+    tank->add_weapon(std::move(gun));
+    Unit* far = still(sim, 0, 61, 11);
+    Unit* provider = still(sim, 1, 25, 11);
+    auto shield = std::make_unique<osc::sim::Shield>();
+    shield->owner_id = provider->entity_id();
+    shield->size = 8;
+    shield->is_on = true;
+    provider->set_shield_entity_id(sim.entity_registry().register_entity(std::move(shield)));
+    if (ordered) {
+        osc::sim::UnitCommand hold;
+        hold.type = CommandType::Move;
+        hold.target_pos = {35, 0, 11};
+        hold.command_id = 31;
+        tank->push_command(hold, true);
+    }
+    tank->observe_combat_hit(*far, 25, sim);
+    tank->observe_combat_hit(*far, 25, sim);
+    for (int i = 0; i < 55; ++i) sim.tick();
+    if (ordered) CHECK(tank->position().x > 32);
+    else CHECK(tank->position().x < 32);
+}
+
+TEST_CASE("A role group covers its retreating member without abandoning the shared move",
+          "[bar-tactics][formation]") {
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    flat(sim);
+    two_armies(sim);
+    sim.build_intel_grids();
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComCombatReactions", true);
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+
+    Unit* pressured = walker(sim, 35, 11);
+    Unit* wing = walker(sim, 35, 17);
+    Unit* solo = walker(sim, 35, 23);
+    for (auto* member : {pressured, wing, solo}) {
+        set_land_footprint(*member);
+        member->set_max_health(1000);
+        member->set_health(1000);
+        auto gun = std::make_unique<osc::sim::Weapon>();
+        gun->max_range = member == pressured ? 5 : 30;
+        gun->damage = 1;
+        member->add_weapon(std::move(gun));
+    }
+    const Unit* nearby = still(sim, 1, 43, 21);
+    const Unit* attacker = still(sim, 1, 60, 12);
+    Unit* provider = still(sim, 0, 25, 11);
+    auto shield = std::make_unique<osc::sim::Shield>();
+    shield->owner_id = provider->entity_id();
+    shield->size = 8;
+    shield->is_on = true;
+    provider->set_shield_entity_id(sim.entity_registry().register_entity(std::move(shield)));
+
+    osc::sim::UnitCommand move;
+    move.type = CommandType::Move;
+    move.target_pos = {90, 0, 14};
+    move.formation = osc::sim::kRoleLine;
+    sim.set_human_input_active(true);
+    sim.route_player_command({pressured->entity_id(), wing->entity_id()}, move, true);
+    sim.set_human_input_active(false);
+    sim.tick();
+    sim.tick();
+    REQUIRE_FALSE(wing->command_queue().empty());
+    const auto id = wing->command_queue().front().command_id;
+    REQUIRE(wing->weapons().front()->target_entity_id == nearby->entity_id());
+    REQUIRE(solo->weapons().front()->target_entity_id == nearby->entity_id());
+
+    pressured->observe_combat_hit(*attacker, 25, sim);
+    pressured->observe_combat_hit(*attacker, 25, sim);
+    sim.tick();
+    CHECK(wing->weapons().front()->target_entity_id == attacker->entity_id());
+    CHECK(solo->weapons().front()->target_entity_id == nearby->entity_id());
+    REQUIRE_FALSE(wing->command_queue().empty());
+    CHECK(wing->command_queue().front().command_id == id);
+    REQUIRE_FALSE(pressured->command_queue().empty());
+    CHECK(pressured->command_queue().front().command_id == id);
+}
+
 TEST_CASE("A commander on attack-move leaves the reclaiming to others; on patrol it reclaims",
           "[patrol][attack-move]") {
     // Moho's patrol task in formation, as an attack-move's always is: COMMAND
@@ -725,6 +1113,81 @@ TEST_CASE("An Attack on bare ground attack-moves a mobile unit on ReturnFire, an
     for (const auto& c : holding->command_queue()) {
         CHECK(c.type != CommandType::AggressiveMove);
     }
+}
+
+TEST_CASE("An ordinary right-click gives a group one coordinated move", "[formation]") {
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    flat(sim);
+    two_armies(sim);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    auto* light = walker(sim, 10, 10);
+    auto* heavy = walker(sim, 10, 17);
+    heavy->set_max_speed(2);
+    for (auto* member : {light, heavy}) set_land_footprint(*member);
+
+    osc::renderer::InputHandler input;
+    input.set_player_army(0);
+    input.set_selected({light->entity_id(), heavy->entity_id()});
+    REQUIRE(input.right_click_at(sim, 85, 14, false).size() == 1);
+    sim.tick();
+    REQUIRE_FALSE(light->command_queue().empty());
+    REQUIRE_FALSE(heavy->command_queue().empty());
+    CHECK(light->command_queue().front().formation == osc::sim::kRoleLine);
+    CHECK(light->command_queue().front().speed_cap == 2);
+    CHECK(light->command_queue().front().command_id == heavy->command_queue().front().command_id);
+}
+
+TEST_CASE("A Role Line attack-move fires in range without detaching for a chase",
+          "[role-formations][formation]") {
+    LuaGuard g;
+    SimState sim(g.L, nullptr);
+    flat(sim);
+    two_armies(sim);
+    sim.build_intel_grids();
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+
+    Unit* light = walker(sim, 10, 10);
+    Unit* heavy = walker(sim, 10, 17);
+    light->set_guard_scan_radius(28);
+    heavy->set_max_speed(2);
+    for (Unit* member : {light, heavy}) {
+        member->add_command_cap("RULEUCC_Attack");
+        set_land_footprint(*member);
+    }
+    auto gun = std::make_unique<osc::sim::Weapon>();
+    gun->damage = 1;
+    gun->max_range = 10;
+    light->add_weapon(std::move(gun));
+    Unit* enemy = still(sim, 1, 17, 10);
+
+    osc::renderer::InputHandler input;
+    input.set_player_army(0);
+    input.set_selected({light->entity_id(), heavy->entity_id()});
+    osc::renderer::CommandMode mode;
+    mode.mode = "order";
+    mode.name = "RULEUCC_Attack";
+    REQUIRE(input.click_in_command_mode(sim, mode, 85, 14, false));
+    sim.tick();
+    REQUIRE_FALSE(light->command_queue().empty());
+    const auto order_id = light->command_queue().front().command_id;
+    for (int tick = 0; tick < 15; ++tick) {
+        for (const Unit* member : {light, heavy}) {
+            REQUIRE_FALSE(member->command_queue().empty());
+            const auto& order = member->command_queue().front();
+            CHECK(order.command_id == order_id);
+            CHECK(order.type == CommandType::AggressiveMove);
+            CHECK(order.formation == osc::sim::kRoleLine);
+            CHECK(order.speed_cap == 2.0f);
+        }
+        CHECK(std::abs(light->ground_speed()) <= 2.0f);
+        sim.tick();
+    }
+    CHECK(light->weapons().front()->target_entity_id == enemy->entity_id());
 }
 
 TEST_CASE("Reclaim takes only what Moho lets it reclaim", "[reclaim]") {

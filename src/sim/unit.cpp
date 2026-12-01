@@ -97,7 +97,22 @@ void Unit::note_queue_head() {
                           : std::optional{std::pair{command_queue_.front().command_id,
                                                     command_queue_.front().type}};
     const auto noted = std::exchange(noted_head_, head);
-    if (!noted || noted == head) {
+    if (noted == head) {
+        return;
+    }
+    if (head) {
+        const auto& order = command_queue_.front();
+        spdlog::debug("Order active army={} unit={} blueprint={} id={} kind={} depth={} "
+                      "at=({:.1f},{:.1f}) goal=({:.1f},{:.1f}) target={} build={} formation='{}'",
+                      army(), entity_id(), blueprint_id(), order.command_id,
+                      static_cast<int>(order.type), command_queue_.size(), position().x,
+                      position().z, order.target_pos.x, order.target_pos.z, order.target_id,
+                      order.blueprint_id, order.formation);
+    } else if (noted) {
+        spdlog::debug("Order idle army={} unit={} blueprint={} previous={}",
+                      army(), entity_id(), blueprint_id(), noted->first);
+    }
+    if (!noted) {
         return;
     }
     switch (noted->second) {
@@ -642,6 +657,12 @@ bool Unit::tick_dying(f32 dt, const map::Terrain* terrain) {
     return false;
 }
 
+void Unit::yield_to_formation(u32 requester, u32 order, const Vector3& target) {
+    formation_yield_for_ = requester;
+    formation_yield_order_ = order;
+    navigator_.set_goal(target);
+}
+
 bool Unit::nav_update(f32 speed_cap) {
     nav_requested_ = true;
     course_ = {};
@@ -652,7 +673,38 @@ bool Unit::nav_update(f32 speed_cap) {
     return navigator_.busy();
 }
 
-bool Unit::nav_step(f64 dt, const map::Terrain* terrain) {
+void Unit::note_nav_progress(SimContext& ctx) {
+    constexpr u32 kStallLogTicks = 100;
+    if (!ctx.sim || !navigator_.busy()) {
+        nav_stall_tick_ = 0;
+        return;
+    }
+    const Vector3 at = pending_position();
+    const u32 tick = ctx.sim->tick_count();
+    const f32 dx = at.x - nav_stall_at_.x, dz = at.z - nav_stall_at_.z;
+    if (nav_stall_tick_ == 0 || dx * dx + dz * dz > 1.0f) {
+        nav_stall_at_ = at;
+        nav_stall_tick_ = tick;
+        return;
+    }
+    if (tick == nav_stall_tick_ || (tick - nav_stall_tick_) % kStallLogTicks != 0) return;
+    const Vector3* waypoint = navigator_.waypoint();
+    spdlog::debug("Move stalled tick={} army={} unit={} blueprint={} for={} at=({:.1f},{:.1f}) "
+                  "goal=({:.1f},{:.1f}) status={} moho={} holding={} formation={} yield={} "
+                  "speed={:.2f} fits_here={} waypoint=({:.1f},{:.1f}) left={} meets={} held_for={}",
+                  tick, army(), entity_id(), blueprint_id(), tick - nav_stall_tick_, at.x, at.z,
+                  navigator_.goal().x, navigator_.goal().z, static_cast<int>(navigator_.status()),
+                  navigator_.moho_active(), navigator_.holding(),
+                  ctx.sim->formation_drive(entity_id()) != nullptr, formation_yield_for_,
+                  nav_speed_, ctx.sim->footprint_fits_at(footprint(), at.x, at.z),
+                  waypoint ? waypoint->x : 0.0f,
+                  waypoint ? waypoint->z : 0.0f, navigator_.remaining_waypoints().size(),
+                  navigator_.collision().other, navigator_.held_for());
+}
+
+bool Unit::nav_step(f64 dt, SimContext& ctx) {
+    const auto* terrain = ctx.terrain;
+    standoff_order_ = 0;
     navigator_.set_ended(false);
     if (!std::exchange(nav_requested_, false) || !navigator_.busy()) {
         return false;
@@ -663,8 +715,13 @@ bool Unit::nav_step(f64 dt, const map::Terrain* terrain) {
         navigator_.set_ended(!navigator_.busy());
         return true;
     }
+    if (holds_standoff(dt, ctx)) {
+        standoff_order_ = command_queue_.front().command_id;
+        return false;
+    }
     navigator_.update(*this, nav_speed_, dt, terrain);
     navigator_.set_ended(!navigator_.busy());
+    note_nav_progress(ctx);
 
     // A sub under the surface, or on its way, keeps its depth as it moves
     // (the ground navigator put it on the surface; see tick_dive).
@@ -684,7 +741,7 @@ void Unit::set_course(const AirCourse& course) {
 bool Unit::step_course(f64 dt, SimContext& ctx) {
     const AirCourse course = std::exchange(course_, {});
     if (course.kind == AirCourse::Kind::None) {
-        return nav_step(dt, ctx.terrain);
+        return nav_step(dt, ctx);
     }
     navigator_.set_ended(false);
     if (transport_id_ != 0 || !ctx.sim) {
@@ -735,6 +792,7 @@ void Unit::tick_weapons(SimContext& ctx) {
             UnitCommand attack;
             attack.type = CommandType::Attack;
             attack.target_id = target_id;
+            attack.from_weapon_auto = ctx.sim->standoff_enabled();
             attack.target_pos = target->position();
             ctx.sim->route_command({entity_id()}, attack, true);
         }
@@ -1205,9 +1263,15 @@ bool Unit::motion_tick(f64 dt, SimContext& ctx) {
         // (CUnitMotion::Stop, then CalcMoveCommon), which puts a step onto
         // ground it won't fit back, as the drive does: it stops there.
         const Vector3& now = pending_position();
-        if (ctx.sim && ctx.sim->moho_pathing() &&
+        const bool contacted = ctx.sim && ctx.sim->avoid_formation_contact(*this, was, now);
+        const bool formation_blocked = ctx.sim && (was.x != now.x || was.z != now.z) &&
+            (ctx.sim->formation_drive(entity_id()) || formation_yield_for_) &&
+            formation_segment_clear(*ctx.sim, *this, was, was) &&
+            !formation_segment_clear(*ctx.sim, *this, was, now);
+        const bool terrain_blocked = formation_blocked || (ctx.sim && ctx.sim->moho_pathing() &&
             ctx.sim->footprint_fits_at(footprint(), now.x, now.z) == 0 &&
-            ctx.sim->footprint_fits_at(footprint(), was.x, was.z) != 0) {
+            ctx.sim->footprint_fits_at(footprint(), was.x, was.z) != 0);
+        if (contacted || terrain_blocked) {
             set_position(was);
             set_orientation(facing);
             ground_speed_ = 0;
@@ -3729,6 +3793,15 @@ bool Unit::tick_idle_landing(f64 dt, SimContext& ctx, bool flown) {
     if (!is_air_unit()) {
         return false;
     }
+    // Short of fuel (Moho's refuel threshold, a fifth of a tank) it goes
+    // home on its own, whatever it is doing, unless it is on its way.
+    constexpr f32 kLowFuel = 0.2f;
+    if (sim.combat_reactions_enabled() && sim.army_has_player(army()) && fuel_ratio_ >= 0 &&
+        fuel_ratio_ < kLowFuel &&
+        (sim.tick_count() + entity_id()) % 20 == 0 &&
+        (command_queue_.empty() || command_queue_.front().type != CommandType::Dock)) {
+        if (seek_refuge(ctx)) return true;
+    }
     IdleLanding& land = idle_landing_;
     if (!command_queue_.empty() || navigator_.busy()) {
         // An order: no clock, no landing.
@@ -3769,6 +3842,13 @@ bool Unit::tick_idle_landing(f64 dt, SimContext& ctx, bool flown) {
         if (transport_hover_height_ > 0 && !cargo_ids_.empty()) {
             hover_low(dt, ctx);
             return true;
+        }
+        // Not on open ground away from its base: it goes home first, or
+        // keeps flying (and asks again later) with no place to go.
+        if (sim.combat_reactions_enabled() && sim.army_has_player(army()) && !near_own_base(ctx)) {
+            land.idle_since = now;
+            if (seek_refuge(ctx)) return true;
+            return hold();
         }
         if (!navigator_.air_hold()) {
             navigator_.set_air_hold(air_stop_point());

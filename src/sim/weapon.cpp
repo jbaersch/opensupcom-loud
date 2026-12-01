@@ -3,6 +3,7 @@
 #include "sim/projectile_script.hpp"
 #include "core/dmath.hpp"
 #include "core/test_status.hpp"
+#include "map/heightmap.hpp"
 #include "map/terrain.hpp"
 #include "sim/air_combat.hpp"
 #include "sim/bone_data.hpp"
@@ -325,6 +326,12 @@ void Weapon::acquire_step(Unit& owner, EntityRegistry& registry, lua_State* L,
     }
     const TargetMark previous = target_mark();
     update_targeting(owner, registry, sim);
+    if (sim && weapon_index == 0 && owner.is_mobile() && previous.entity != target_entity_id) {
+        spdlog::debug("Weapon target tick={} army={} unit={} blueprint={} weapon='{}' "
+                      "previous={} target={} range=({:.1f},{:.1f})",
+                      sim->tick_count(), owner.army(), owner.entity_id(), owner.blueprint_id(),
+                      label, previous.entity, target_entity_id, min_range, max_range);
+    }
     if (L && fires_through_script()) {
         report_target_change(owner, L, previous);
         if (owner.destroyed() || owner.is_dying()) {
@@ -460,7 +467,8 @@ void Weapon::fire_scripted(Unit& owner, EntityRegistry& registry, lua_State* L,
     ++shots_at_target;
 }
 
-bool Weapon::can_pick(const Unit& owner, const Entity& target, const SimState* sim) const {
+bool Weapon::can_pick(const Unit& owner, const Entity& target, const SimState* sim,
+                      bool check_cloak) const {
     // A weapon shoots units, or, with TargetType RULEWTT_Projectile, the
     // other side's projectiles (M206b).
     if (target.destroyed() || target.entity_id() == owner.entity_id()) return false;
@@ -469,7 +477,7 @@ bool Weapon::can_pick(const Unit& owner, const Entity& target, const SimState* s
     if (sim ? !sim->is_enemy(owner.army(), target.army()) : target.army() == owner.army())
         return false;
     if (target.is_unit()) {
-        if (!is_weapon_targetable(owner, target, sim)) return false;
+        if (check_cloak && !is_weapon_targetable(owner, target, sim)) return false;
         const auto& unit = static_cast<const Unit&>(target);
         if (fire_target_layer_caps != 0xFF &&
             !(layer_to_bit(unit.layer()) & fire_target_layer_caps))
@@ -543,9 +551,29 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
     // the Moving, TransportLoading and WaitingForTransport states).
     const auto& queue = owner.command_queue();
     const CommandType head = queue.empty() ? CommandType::Stop : queue.front().type;
+    const u32 retaliation = sim && sim->combat_reactions_enabled() ? owner.retaliation_target() : 0;
+    const auto* attacker = retaliation != 0 ? registry.find(retaliation) : nullptr;
+    const bool answers_attacker = attacker && attacks_on_order() &&
+        (sim->recon_of(*attacker, static_cast<u32>(owner.army())) &
+         (SimState::kReconLOS | SimState::kReconOmni)) &&
+        in_firing_range(owner, *attacker) && can_target(owner, *attacker, sim);
     if (owner.need_unpack() && (head == CommandType::Move || head == CommandType::TransportLoad ||
-                                head == CommandType::WaitForFerry))
+                                head == CommandType::WaitForFerry) && !answers_attacker) {
+        if (sim && weapon_index == 0 && (sim->tick_count() + owner.entity_id()) % 50 == 0) {
+            spdlog::debug("Weapon wait tick={} army={} unit={} blueprint={} order={} kind={} "
+                          "nav={} target={} reason=unpack-movement",
+                          sim->tick_count(), owner.army(), owner.entity_id(), owner.blueprint_id(),
+                          queue.front().command_id, static_cast<int>(head),
+                          static_cast<int>(owner.navigator().status()), target_entity_id);
+        }
+        // Moving, it holds no target: one kept from before (answering fire, or
+        // deployed) would leave it deployed and its group's march stood still.
+        if (target_entity_id != 0) {
+            set_target_entity(0);
+            automatic_target = false;
+        }
         return;
+    }
     // Moho's CAcquireTargetTask checks these before the attacker's desired target.
     if (const Weapon* primary = primary_weapon(owner);
         primary && primary != this && primary->has_target()) {
@@ -568,6 +596,14 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
                 return;
             }
         }
+    }
+    if (answers_attacker) {
+        set_target_entity(retaliation);
+        return;
+    }
+    if (const u32 threat = sim ? sim->formation_threat_for(owner, *this) : 0; threat != 0) {
+        set_target_entity(threat);
+        return;
     }
     const bool flier = owner.layer() == "Air";
     // A ground attack order, once its unit is in reach (Moho's attack task
@@ -595,13 +631,20 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
     if (target_entity_id != 0) {
         const Entity* target = registry.find(target_entity_id);
         const bool in_reach = !(flier && target_entity_id == ordered);
-        if (!target || !can_target(owner, *target, sim, in_reach)) target_entity_id = 0;
+        if (!target || !can_target(owner, *target, sim, in_reach) ||
+            (target_entity_id != ordered && terrain_blocks_shot(owner, target->position(), sim))) {
+            target_entity_id = 0;
+            automatic_target = false;
+        }
     }
 
     // An attack order's target comes first, for every weapon that can hit
     // it, whatever the priorities say.
     if (ordered != 0) {
-        if (ordered == target_entity_id) return;
+        if (ordered == target_entity_id) {
+            automatic_target = false;
+            return;
+        }
         const Entity* target = registry.find(ordered);
         if (target && can_target(owner, *target, sim, !flier)) {
             set_target_entity(ordered);
@@ -621,10 +664,15 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
         return;
     }
     target_check_clock = target_check_period > 0 ? target_check_period - 1 : 0;
+    const Entity* held = target_entity_id ? registry.find(target_entity_id) : nullptr;
+    const bool stationary_acquisition = !owner.is_mobile() && !targets_projectiles && ordered == 0;
+    const bool prefer_firing = stationary_acquisition && (!held || automatic_target);
+    const bool held_in_range = held && in_firing_range(owner, *held);
+    const bool promote = held && prefer_firing && !held_in_range;
     int current_priority = -1;
-    if (target_entity_id != 0) {
-        if (!always_recheck_target) return;
-        current_priority = priority_of(*registry.find(target_entity_id));
+    if (held) {
+        if (!always_recheck_target && !promote) return;
+        current_priority = priority_of(*held);
     }
 
     // Best: the earliest priority, then the nearest, then the lowest id
@@ -632,6 +680,7 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
     u32 best_id = 0;
     int best_priority = 0;
     bool best_in_arc = false;
+    bool best_in_range = false;
     f32 best_dist2 = 0;
     const f32 reach = max_range * std::max(1.0f, tracking_radius);
     static const CategoryName kBenign{"BENIGN"};
@@ -654,14 +703,19 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
         // slaved weapon's; Moho's FindBestEnemy penalises NoSolution).
         const bool in_arc = in_heading_arc(owner, e->position());
         const bool better_arc = in_arc && !best_in_arc;
-        if (best_id == 0 || priority < best_priority ||
-            (priority == best_priority &&
-             (better_arc || (in_arc == best_in_arc &&
-                             (dist2 < best_dist2 ||
-                              (!targets_projectiles && dist2 == best_dist2 && id < best_id)))))) {
+        const bool in_range = prefer_firing && in_firing_range(owner, *e);
+        const bool closer = dist2 < best_dist2 ||
+                            (!targets_projectiles && dist2 == best_dist2 && id < best_id);
+        const bool better_priority = priority < best_priority ||
+            (priority == best_priority && (better_arc || (in_arc == best_in_arc && closer)));
+        if (best_id == 0 || (in_range != best_in_range ? in_range : better_priority)) {
+            // One the ground shields from its shots is left alone: the unit
+            // would fire into the slope.
+            if (!e->is_projectile() && terrain_blocks_shot(owner, e->position(), sim)) return;
             best_id = id;
             best_priority = priority;
             best_in_arc = in_arc;
+            best_in_range = in_range;
             best_dist2 = dist2;
         }
     };
@@ -681,10 +735,14 @@ void Weapon::update_targeting(Unit& owner, EntityRegistry& registry, const SimSt
                     consider(candidate);
             });
     }
-    // A recheck changes target only for a better priority.
-    if (current_priority >= 0 && (best_id == 0 || best_priority >= current_priority)) return;
     if (best_id == 0) return;
+    const bool promotes_to_firing = promote && best_in_range;
+    if (promote && !promotes_to_firing && !always_recheck_target) return;
+    if (held && prefer_firing && held_in_range && !best_in_range) return;
+    // Within the same range band, a recheck still requires a higher priority.
+    if (current_priority >= 0 && !promotes_to_firing && best_priority >= current_priority) return;
     target_entity_id = best_id;
+    automatic_target = stationary_acquisition;
     // An idle aircraft's weapon with AutoInitiateAttackCommand makes the pick
     // its unit's attack order (Moho's CAcquireTargetTask, CheckAutoInitiate).
     if (auto_initiate_attack_command && owner.is_mobile() && owner.auto_initiate_allowed(registry))
@@ -706,6 +764,18 @@ bool Weapon::in_heading_arc(const Unit& owner, const Vector3& at) const {
     while (off > 3.14159265f) off -= 6.28318531f;
     while (off < -3.14159265f) off += 6.28318531f;
     return std::fabs(off) <= heading_arc_range * kDegToRad;
+}
+
+bool Weapon::terrain_blocks_shot(const Unit& owner, const Vector3& at, const SimState* sim) const {
+    if (!sim || !sim->terrain() || beam || targets_projectiles || muzzle_velocity <= 0 ||
+        !projectile_physics || projectile_physics->track_target)
+        return false;
+    const map::ShotArc arc = ballistic_arc == Arc::Low    ? map::ShotArc::Low
+                             : ballistic_arc == Arc::High ? map::ShotArc::High
+                                                          : map::ShotArc::Straight;
+    const Vector3& from = owner.position();
+    return map::terrain_blocks_shot(sim->terrain()->heightmap(), from.x, from.y, from.z, at.x,
+                                    at.y, at.z, arc);
 }
 
 bool Weapon::can_attack_ground(const Vector3& at, const map::Terrain* terrain) const {
@@ -840,6 +910,7 @@ bool Weapon::try_fire(Unit& owner, EntityRegistry& registry, lua_State* L, const
          (fire_target_layer_caps != 0xFF && target->is_unit() &&
           !(layer_to_bit(static_cast<Unit*>(target)->layer()) & fire_target_layer_caps)))) {
         target_entity_id = 0;
+        automatic_target = false;
         return false;
     }
     if (!target && !has_ground_target) return false;

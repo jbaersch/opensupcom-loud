@@ -152,6 +152,8 @@ struct UnitCommand {
     /// formation then).
     bool has_slot = false;
     Vector3 slot_offset;
+    /// The common anchor of a role formation's destination slots.
+    Vector3 formation_center;
     /// An Attack's target point on its unit (Moho's CAiTarget targetPoint);
     /// -1: the unit's centre.
     i32 target_point = -1;
@@ -264,6 +266,10 @@ struct UnitCommand {
     /// An Attack a guard broke off for, ahead of it (Moho's guard task
     /// pushing its attack task, SetEnemy). Runtime state.
     bool from_guard = false;
+    /// An attack issued by the unit's own weapon acquisition.
+    bool from_weapon_auto = false;
+    /// An idle engineering station's automatic Repair order. Runtime state.
+    bool from_station_assist = false;
     /// A guard back from a fight, going home before it looks about again
     /// (Moho's guard task in its Starting state). Runtime state.
     bool guard_returning = false;

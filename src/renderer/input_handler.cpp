@@ -148,8 +148,15 @@ std::optional<sim::CommandType> friendly_mode(sim::SimState& sim,
                                                       : sim::CommandType::TransportLoad;
         }
     }
+    // A factory or silo under construction is guarded for its builder's work;
+    // one its builder left (called off, or gone) is taken up again as a repair.
+    const auto* creator = sim.entity_registry().find(target.creator_id());
+    const bool abandoned =
+        !creator || creator->destroyed() || !creator->is_unit() ||
+        static_cast<const sim::Unit*>(creator)->build_target_id() != target.entity_id();
     if (target.is_being_built() && has("RULEUCC_Repair") &&
-        (target.is_mobile() || (!target.has_category("FACTORY") && !target.has_category("SILO")))) {
+        (target.is_mobile() || abandoned ||
+         (!target.has_category("FACTORY") && !target.has_category("SILO")))) {
         return sim::CommandType::Repair;
     }
     const bool only_target =
@@ -279,6 +286,7 @@ void InputHandler::update(Renderer& renderer, sim::SimState& sim, f64 dt,
 
     const bool lmb_raw = renderer.is_mouse_pressed(GLFW_MOUSE_BUTTON_LEFT);
     const bool rmb_raw = renderer.is_mouse_pressed(GLFW_MOUSE_BUTTON_RIGHT);
+    const auto left_release_modifiers = renderer.ui_dispatch().take_left_release_modifiers();
 
     // A press belongs to whatever was under the cursor when it began. One
     // that began over FA's panels is theirs until released: the world sees
@@ -291,7 +299,9 @@ void InputHandler::update(Renderer& renderer, sim::SimState& sim, f64 dt,
         if (rmb_down) rmb_on_ui_ = over_ui;
     }
     if (lmb_down && formation_) {
-        cycle_formation();
+        if (cycle_formation() && sim::is_role_formation(formation_->script)) {
+            sim.set_player_formation(formation_->script);
+        }
         lmb_on_ui_ = true;
     }
     lmb_raw_prev_ = lmb_raw;
@@ -428,6 +438,10 @@ void InputHandler::update(Renderer& renderer, sim::SimState& sim, f64 dt,
 
     if (!lmb && lmb_was_pressed_) {
         // Left button just released
+        const bool selection_shift = left_release_modifiers
+            ? (*left_release_modifiers & GLFW_MOD_SHIFT) != 0
+            : renderer.is_key_pressed(GLFW_KEY_LEFT_SHIFT) ||
+                  renderer.is_key_pressed(GLFW_KEY_RIGHT_SHIFT);
         if (order_drag_) {
             const u32 command = order_drag_->command_id;
             f32 wx = 0;
@@ -455,7 +469,7 @@ void InputHandler::update(Renderer& renderer, sim::SimState& sim, f64 dt,
         } else if (lmb_on_minimap_) {
             lmb_on_minimap_ = false; // the minimap's press: nothing more to do
         } else if (dragging_) {
-            handle_drag_select(renderer, sim);
+            handle_drag_select(renderer, sim, selection_shift);
             dragging_ = false;
         } else if (!on_minimap && mode_active) {
             f32 wx, wz;
@@ -476,12 +490,12 @@ void InputHandler::update(Renderer& renderer, sim::SimState& sim, f64 dt,
             f32 wx = 0;
             f32 wz = 0;
             if (world_at(renderer, sim, mx, my, wx, wz)) {
-                const bool shift = renderer.is_key_pressed(GLFW_KEY_LEFT_SHIFT) ||
-                                   renderer.is_key_pressed(GLFW_KEY_RIGHT_SHIFT);
-                const bool ctrl = renderer.is_key_pressed(GLFW_KEY_LEFT_CONTROL) ||
-                                  renderer.is_key_pressed(GLFW_KEY_RIGHT_CONTROL);
+                const bool ctrl = left_release_modifiers
+                    ? (*left_release_modifiers & GLFW_MOD_CONTROL) != 0
+                    : renderer.is_key_pressed(GLFW_KEY_LEFT_CONTROL) ||
+                          renderer.is_key_pressed(GLFW_KEY_RIGHT_CONTROL);
                 const SceneView v = renderer.ui_view_at(mx, my);
-                world_click(sim, wx, wz, shift, ctrl, double_click,
+                world_click(sim, wx, wz, selection_shift, ctrl, double_click,
                             v.camera->view_proj(v.h > 0 ? v.w / v.h : 1.0f));
             }
             last_click_double_ = double_click;
@@ -551,7 +565,15 @@ void InputHandler::update(Renderer& renderer, sim::SimState& sim, f64 dt,
             if (converts_to_patrol_ && right_button_order(sim, wx, wz) == sim::CommandType::Move) {
                 restart_as_patrol(sim, hovered_command_);
             } else {
-                right_press(sim, wx, wz, shift_held);
+                const bool double_click = !last_right_double_ && last_right_time_ >= 0.0 &&
+                                          clock_ - last_right_time_ <= kDoubleClickSeconds &&
+                                          std::abs(mx - last_right_x_) <= kDoubleClickPixels &&
+                                          std::abs(my - last_right_y_) <= kDoubleClickPixels;
+                right_press(sim, wx, wz, shift_held, double_click);
+                last_right_double_ = double_click;
+                last_right_time_ = clock_;
+                last_right_x_ = mx;
+                last_right_y_ = my;
             }
         }
     }
@@ -929,10 +951,7 @@ void InputHandler::select_similar_in_view(sim::SimState& sim, f32 wx, f32 wz,
     selection_event_ = true;
 }
 
-void InputHandler::handle_drag_select(Renderer& renderer,
-                                      sim::SimState& sim) {
-    const bool shift = renderer.is_key_pressed(GLFW_KEY_LEFT_SHIFT) ||
-                       renderer.is_key_pressed(GLFW_KEY_RIGHT_SHIFT);
+void InputHandler::handle_drag_select(Renderer& renderer, sim::SimState& sim, bool shift) {
     const SceneView v = renderer.ui_view_at(drag_start_x_, drag_start_y_);
     select_in_box(sim, v.camera->view_proj(v.h > 0 ? v.w / v.h : 1.0f), v.w, v.h,
                   drag_start_x_ - v.x, drag_start_y_ - v.y, drag_end_x_ - v.x, drag_end_y_ - v.y,
@@ -1149,20 +1168,21 @@ std::vector<IssuedCommand> InputHandler::right_click_at(sim::SimState& sim, f32 
 
 std::vector<IssuedCommand> InputHandler::issue_right_orders(
     sim::SimState& sim, const std::vector<std::pair<sim::UnitCommand, std::vector<u32>>>& orders,
-    bool shift, const FormationDrag* formation) {
+    bool shift, const FormationDrag* formation, bool loose) {
     std::vector<IssuedCommand> issued;
     for (const auto& [order, units] : orders) {
         sim::UnitCommand cmd = order;
         if (formation && cmd.type == sim::CommandType::Move && formation->units.size() > 1) {
             cmd.formation = formation->script;
-            cmd.has_facing = true;
+            // A role layout turns to its route unless the player dragged a heading.
+            cmd.has_facing = formation->settled() || !sim::is_role_formation(cmd.formation);
             cmd.facing = formation->facing;
-            cmd.form_move = formation->settled();
+            cmd.form_move = formation->settled() || sim::is_role_formation(cmd.formation);
         }
         // Player-issued: routed so it applies in a beat (and a networked
         // match broadcasts it); a move goes to factories as their rally point.
         sim.set_human_input_active(true);
-        sim.route_player_command(units, cmd, !shift);
+        sim.route_player_command(units, cmd, !shift, loose);
         sim.set_human_input_active(false);
         IssuedCommand out;
         out.position = cmd.target_pos;
@@ -1185,9 +1205,11 @@ std::vector<IssuedCommand> InputHandler::issue_right_orders(
     return issued;
 }
 
-void InputHandler::right_press(sim::SimState& sim, f32 wx, f32 wz, bool shift) {
+void InputHandler::right_press(sim::SimState& sim, f32 wx, f32 wz, bool shift,
+                               bool double_click) {
     formation_.reset();
-    pending_right_ = PendingRight{right_click_orders(sim, wx, wz), shift};
+    pending_right_ = PendingRight{right_click_orders(sim, wx, wz), shift, double_click};
+    if (double_click) return;
     const auto move =
         std::find_if(pending_right_->orders.begin(), pending_right_->orders.end(),
                      [](const auto& order) { return order.first.type == sim::CommandType::Move; });
@@ -1233,6 +1255,8 @@ void InputHandler::right_press(sim::SimState& sim, f32 wx, f32 wz, bool shift) {
         formation_index_ = 0;
     }
     drag.script = formation_scripts_[formation_index_];
+    // A new match starts without a preference while the index outlives it.
+    if (!air && sim::is_role_formation(drag.script)) sim.set_player_formation(drag.script);
     const f32 n = static_cast<f32>(drag.units.size());
     const f32 dx = drag.at.x - sx / n;
     const f32 dz = drag.at.z - sz / n;
@@ -1267,7 +1291,7 @@ std::vector<IssuedCommand> InputHandler::right_release(sim::SimState& sim) {
     std::vector<IssuedCommand> issued;
     if (pending_right_) {
         issued = issue_right_orders(sim, pending_right_->orders, pending_right_->shift,
-                                    formation_ ? &*formation_ : nullptr);
+                                    formation_ ? &*formation_ : nullptr, pending_right_->loose);
     }
     pending_right_.reset();
     formation_.reset();
@@ -1278,6 +1302,22 @@ const std::vector<FormationGhost>& InputHandler::formation_ghosts(const sim::Sim
     if (!formation_ || !formation_->settled() || !mode_hooks_.formation_slots) {
         formation_ghosts_.clear();
         formation_ghosts_for_.reset();
+        // No drag: the slots of the selected units' formed orders, until
+        // each unit stands in its own.
+        for (const u32 id : selected_) {
+            const sim::Entity* e = sim.entity_registry().find(id);
+            if (!e || e->destroyed() || !e->is_unit()) continue;
+            const auto& unit = static_cast<const sim::Unit&>(*e);
+            if (unit.command_queue().empty()) continue;
+            const sim::UnitCommand& order = unit.command_queue().front();
+            if (!order.formed || order.formation.empty()) continue;
+            const sim::Vector3 at = view_.position(unit);
+            const f32 dx = order.target_pos.x - at.x, dz = order.target_pos.z - at.z;
+            if (dx * dx + dz * dz < 2.25f) continue;
+            formation_ghosts_.push_back({unit.blueprint_id(), order.target_pos,
+                                         order.has_facing ? order.facing : 0.0f,
+                                         sim::formation_member(unit, at).role});
+        }
         return formation_ghosts_;
     }
     const std::pair<std::string, f32> key{formation_->script, formation_->facing};
@@ -1287,21 +1327,26 @@ const std::vector<FormationGhost>& InputHandler::formation_ghosts(const sim::Sim
     formation_ghosts_for_ = key;
     formation_ghosts_.clear();
     std::vector<sim::FormationMember> members;
+    const bool roles = sim::is_role_formation(formation_->script);
     for (const u32 id : formation_->units) {
         const sim::Entity* e = sim.entity_registry().find(id);
         if (!e || e->destroyed() || !e->is_unit() || e->parent_entity_id() != 0 ||
             static_cast<const sim::Unit*>(e)->is_being_built()) {
             continue;
         }
-        members.push_back({id, e->army(), view_.position(*e),
-                           std::max(e->footprint_size_x(), e->footprint_size_z()),
-                           e->blueprint_id()});
+        const auto& unit = static_cast<const sim::Unit&>(*e);
+        members.push_back(roles ? sim::formation_member(unit, view_.position(unit))
+                                : sim::FormationMember{id, e->army(), view_.position(*e),
+                                    std::max(e->footprint_size_x(), e->footprint_size_z()),
+                                    e->blueprint_id()});
     }
     for (const sim::FormationSlot& slot : mode_hooks_.formation_slots(
              members, formation_->script, formation_->at, formation_->facing)) {
         const sim::Entity* e = sim.entity_registry().find(slot.unit_id);
         if (e) {
-            formation_ghosts_.push_back({e->blueprint_id(), slot.position, formation_->facing});
+            const sim::Unit& unit = static_cast<const sim::Unit&>(*e);
+            formation_ghosts_.push_back({e->blueprint_id(), slot.position, formation_->facing,
+                                         sim::formation_member(unit, slot.position).role});
         }
     }
     return formation_ghosts_;

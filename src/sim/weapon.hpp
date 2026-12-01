@@ -143,6 +143,7 @@ public:
 
     // Runtime state
     u32 target_entity_id = 0;   // 0 = no target
+    bool automatic_target = false; ///< a stationary weapon's own acquisition
     /// Which of its target unit's target points it aims at (Moho's
     /// CAiTarget::targetPoint; -1: the unit's centre), and the target it
     /// was picked for: see current_aim_spot and pick_aim_spot.
@@ -199,6 +200,7 @@ public:
             ground_target.y != at.y || ground_target.z != at.z)
             shots_at_target = 0;
         target_entity_id = 0;
+        automatic_target = false;
         has_ground_target = true;
         ground_target = at;
         ground_from_order = false;
@@ -207,6 +209,7 @@ public:
     void set_target_entity(u32 id) {
         if (id != target_entity_id || has_ground_target) shots_at_target = 0;
         target_entity_id = id;
+        automatic_target = false;
         has_ground_target = false;
         ground_from_order = false;
     }
@@ -218,6 +221,9 @@ public:
     /// `at` is within its HeadingArcRange about HeadingArcCenter from the
     /// unit's facing (always, with a range of 180 or more).
     bool in_heading_arc(const Unit& owner, const Vector3& at) const;
+    /// A shot that flies free (not a beam, not a guided missile) would strike
+    /// the ground between the unit and `at` on its arc.
+    bool terrain_blocks_shot(const Unit& owner, const Vector3& at, const SimState* sim) const;
     /// The target is within MaxRadius (it may be tracked from farther) and
     /// outside MinRadius, horizontally.
     bool in_firing_range(const Unit& owner, const Entity& target) const;
@@ -230,6 +236,10 @@ public:
     /// One of the weapons an attack order is carried out with: not a death,
     /// dummy or launch-order (ManualFire) weapon.
     bool attacks_on_order() const { return !fire_on_death && !dummy && !manual_fire; }
+    // A real weapon whose fire can threaten an automatically advancing unit.
+    bool is_standoff_weapon() const {
+        return attacks_on_order() && !targets_projectiles && max_range > 0 && damage > 0;
+    }
     /// Aim at nothing now, its script told OnLostTarget at once if it had a
     /// target (Moho's UnitWeapon::SetTarget with a cleared target).
     void drop_target(lua_State* L);
@@ -265,7 +275,8 @@ public:
     bool can_target(const Unit& owner, const Entity& target, const SimState* sim,
                     bool in_reach = true) const;
     /// can_target, wherever the target is.
-    bool can_pick(const Unit& owner, const Entity& target, const SimState* sim) const;
+    bool can_pick(const Unit& owner, const Entity& target, const SimState* sim,
+                  bool check_cloak = true) const;
     /// Moho's UnitWeapon::CanAttackTarget(holder's target, this).
     bool can_attack_target_of(const Unit& owner, const Weapon& holder,
                               const EntityRegistry& registry, const SimState* sim) const;

@@ -40,6 +40,7 @@ osc::sim::GameSetup launch_setup(lua_State* uiL, const osc::sim::Replay* replay,
     setup.seed = seed;
     setup.moho_random = g_moho_random;
     setup.moho_pathing = g_moho_pathing;
+    apply_local_tactics(setup);
     return setup;
 }
 

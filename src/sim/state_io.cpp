@@ -26,7 +26,9 @@ namespace osc::sim {
 namespace {
 
 constexpr char kMagic[8] = {'O', 'S', 'C', 'S', 'I', 'M', '0', '1'};
-constexpr u32 kVersion = 75; // 2: entities' wanted loops (M216b); 3: emitter overrides (M214d);
+// Version 88 adds a role march's per-member stall record; 87 adds a role march's chosen end facing; 86 marks direct formation waypoints
+// in the navigator's end flag byte.
+constexpr u32 kVersion = 88;
                              // 4: jammers' fake blips (M215e); 5: intel handles (M215g);
                              // 6: weapons' lead physics;
                              // 7: unit cap costs, the army's cap exemption, build cap waits;
@@ -103,6 +105,15 @@ constexpr u32 kVersion = 75; // 2: entities' wanted loops (M216b); 3: emitter ov
                              // 73: no units' crash landing latch
                              // 74: projectiles an engine weapon fired
                              // 75: LOUD fork setup and collision-query contracts on the beat layout
+                             // 76: Standoff option, held order and automatic attack provenance
+                             // 77: the role formations option
+                             // 78: active role marches and their shared destinations
+                             // 79: role march subgroups and actual member progress
+                             // 80: voluntary yielding for role formations
+                             // 81: combat reactions and repeated player orders
+                             // 82: the hostile target a unit shares with its formation
+                             // 83: automatic engineering station repair orders
+                             // 84: partial role routes and the order sponsoring a yield
 
 
 // Past any game's ids (entities_ is indexed by id: a late game's runs to a
@@ -325,6 +336,36 @@ void StateIO::save(StateWriter& w, const SimState& sim) {
     }
     // current_command_source_: none between ticks
     w.b(sim.cheats_enabled_);
+    w.b(sim.standoff_enabled_);
+    w.b(sim.role_formations_enabled_);
+    w.u8v((sim.combat_reactions_enabled_ ? 1 : 0) | (sim.patrol_work_enabled_ ? 2 : 0));
+    w.size(sim.role_marches_.size());
+    for (const auto& [key, march] : sim.role_marches_) {
+        const auto [id, x, z] = key;
+        w.u64v(id);
+        w.f32v(x);
+        w.f32v(z);
+        w.f32v(march.progress);
+        w.u32v(march.retry_tick);
+        w.b(march.column);
+        w.b(march.replan);
+        w.b(march.partial);
+        w.b(march.threat_chosen);
+        w.f32v(march.threat_turn);
+        w.size(march.route.size());
+        for (const auto& point : march.route) w.vec3(point);
+        w.size(march.member_progress.size());
+        for (const auto& [member, progress] : march.member_progress) {
+            w.u32v(member);
+            w.f32v(progress);
+        }
+        w.size(march.member_stall.size());
+        for (const auto& [member, stall] : march.member_stall) {
+            w.u32v(member);
+            w.vec3(stall.at);
+            w.u32v(stall.since);
+        }
+    }
     w.i32v(sim.paused_by_);
     w.u32v(sim.pause_serial_);
     w.b(sim.single_step_);
@@ -537,6 +578,46 @@ void StateIO::load(StateReader& r, SimState& sim) {
         for (size_t j = 0; j < count; ++j) set.insert(r.u32v());
     }
     sim.cheats_enabled_ = r.b();
+    sim.standoff_enabled_ = r.b();
+    sim.role_formations_enabled_ = r.b();
+    const u8 gameplay_flags = r.u8v();
+    sim.combat_reactions_enabled_ = (gameplay_flags & 1) != 0;
+    sim.patrol_work_enabled_ = (gameplay_flags & 2) != 0;
+    sim.role_drives_.clear();
+    sim.role_threats_.clear();
+    sim.role_marches_.clear();
+    const size_t marches = r.size(35);
+    for (size_t i = 0; i < marches; ++i) {
+        const FormationMarchKey key{r.u64v(), r.f32v(), r.f32v()};
+        auto& march = sim.role_marches_[key];
+        march.progress = r.f32v();
+        march.retry_tick = r.u32v();
+        march.column = r.b();
+        march.replan = r.b();
+        march.partial = r.b();
+        if (r.version() >= 87) {
+            march.threat_chosen = r.b();
+            march.threat_turn = r.f32v();
+        }
+        const size_t points = r.size(12);
+        if (points == 1) r.fail("a role formation route needs at least two points");
+        march.route.reserve(points);
+        for (size_t point = 0; point < points; ++point) march.route.push_back(r.vec3());
+        const size_t members = r.size(8);
+        for (size_t member = 0; member < members; ++member) {
+            const u32 id = r.u32v();
+            march.member_progress[id] = r.f32v();
+        }
+        if (r.version() >= 88) {
+            const size_t stalls = r.size(20);
+            for (size_t stall = 0; stall < stalls; ++stall) {
+                const u32 id = r.u32v();
+                auto& entry = march.member_stall[id];
+                entry.at = r.vec3();
+                entry.since = r.u32v();
+            }
+        }
+    }
     sim.paused_by_ = r.i32v();
     sim.pause_serial_ = r.u32v();
     sim.single_step_ = r.b();
@@ -786,7 +867,9 @@ std::string load_sim_state(SimState& sim, const std::vector<u8>& bytes) {
     char magic[sizeof kMagic] = {};
     r.raw(magic, sizeof magic);
     if (!r.ok() || std::memcmp(magic, kMagic, sizeof kMagic) != 0) return "not a sim snapshot";
-    if (r.u32v() != kVersion) return "a sim snapshot of another version";
+    const u32 version = r.u32v();
+    if (version < 84 || version > kVersion) return "a sim snapshot of another version";
+    r.set_version(version);
     StateIO::load(r, sim);
     r.tag("END.");
     if (r.ok() && !r.at_end()) r.fail("bytes after the snapshot");

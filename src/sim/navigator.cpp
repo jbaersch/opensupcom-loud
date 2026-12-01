@@ -22,6 +22,7 @@ void Navigator::set_goal(const Vector3& pos, const map::Pathfinder* pathfinder,
                           const std::string& layer,
                           f32 draft, bool amphibious) {
     ended_ = false;
+    formation_waypoint_ = false;
     // Moho pathing: the goal is taken up by navigate() in the next army phase, where its
     // footprint is to hand (Moho's SetGoal only sets it thinking). Asked again
     // for the goal it already has, it carries on.
@@ -101,6 +102,7 @@ void Navigator::set_goal_grid(const Vector3& pos, const map::Pathfinder* pathfin
 
 void Navigator::set_goal(const Vector3& pos) {
     ended_ = false;
+    formation_waypoint_ = false;
     reset_moho();
     goal_ = pos;
     reset_steering();
@@ -112,8 +114,20 @@ void Navigator::set_goal(const Vector3& pos) {
     status_ = Status::Moving;
 }
 
+void Navigator::set_formation_goal(const Vector3& pos) {
+    set_goal(pos);
+    formation_waypoint_ = true;
+}
+
+void Navigator::settle() {
+    reset_moho();
+    arrive();
+    ended_ = true;
+}
+
 void Navigator::abort_move() {
     ended_ = false;
+    formation_waypoint_ = false;
     air_hold_set_ = false;
     reset_moho();
     status_ = Status::Idle;
@@ -162,10 +176,15 @@ void Navigator::path_ahead(const Vector3& from, f32 speed, f32 top_speed, f32 ac
 }
 
 void Navigator::sidestep(const Vector3& point) {
-    if (status_ != Status::Moving || waypoint_index_ > waypoints_.size()) return;
-    waypoints_.insert(waypoints_.begin() + static_cast<std::ptrdiff_t>(waypoint_index_), point);
+    sidestep(std::span(&point, 1));
+}
+
+void Navigator::sidestep(std::span<const Vector3> points) {
+    if (status_ != Status::Moving || waypoint_index_ > waypoints_.size() || points.empty()) return;
+    waypoints_.insert(waypoints_.begin() + static_cast<std::ptrdiff_t>(waypoint_index_),
+                      points.begin(), points.end());
     sidestep_ = true;
-    sidestep_index_ = waypoint_index_;
+    sidestep_index_ = waypoint_index_ + points.size() - 1;
 }
 
 void Navigator::hold(int ticks, u32 for_id) {
@@ -200,16 +219,6 @@ u32 layer_token(const std::string& layer) {
     if (layer == "Water") return 0x08;
     if (layer == "Air") return 0x10;
     return 0;
-}
-
-/// Moho's default pathcap by the map's larger side (CArmyImpl
-/// ResolveDefaultPathCapacity).
-i32 default_pathcap(u32 extent) {
-    if (extent < 512) return 500;
-    if (extent < 1024) return 1000;
-    if (extent < 2048) return 2000;
-    if (extent < 4096) return 10000;
-    return 20000;
 }
 
 } // namespace
@@ -266,6 +275,9 @@ void Navigator::navigate(Unit& unit) {
         ended_ = true;
         return;
     }
+    // The already checked detour drives the unit until it rejoins. The
+    // search would otherwise give up for lack of progress on its old leg.
+    if (sidestepping() && sim_->avoids_unit_contact(unit)) return;
     // CAiNavigatorLand::Execute: the path navigator first.
     const bool moved = pos.x != last_pos_.x || pos.y != last_pos_.y || pos.z != last_pos_.z;
     last_pos_ = pos;
@@ -274,6 +286,7 @@ void Navigator::navigate(Unit& unit) {
     nav.y = pos.y;
     nav.z = pos.z;
     nav.moved = moved;
+    nav.deliberately_held = unit.deliberately_holding_route();
     nav.immobile = unit.immobile();
     nav.attacking = unit.has_unit_state("Attacking");
     nav.layer = layer_token(unit.layer());
@@ -288,7 +301,7 @@ void Navigator::navigate(Unit& unit) {
     nav.surfacing_sub = unit.motion_type() == "RULEUMT_SurfacingSub";
     const OccupancyRect playable = sim_->move_bounds(unit.army(), false);
     path::PathWorld world{map, &sim_->occupancy(), playable, army->use_whole_map(),
-                          default_pathcap(std::max(map->map_width(), map->map_height()))};
+                          path::default_pathcap(std::max(map->map_width(), map->map_height()))};
     world.blockers = &sim_->unit_blockers();
     world.owner = unit.entity_id();
     moho_.update(nav, world, army->path_queue());
@@ -335,6 +348,7 @@ bool Navigator::drive_moho(Unit& unit, f32 max_speed, f64 dt, const map::Terrain
 
 void Navigator::arrive() {
     status_ = Status::Idle;
+    formation_waypoint_ = false;
     waypoints_.clear();
     waypoint_index_ = 0;
     reset_steering();
@@ -383,6 +397,17 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
     // closed-in escape route, just as Moho refuses only a valid-to-invalid
     // step. Air and Moho navigation keep their own movement contracts.
     const auto default_blocked = [&](const Vector3& to) {
+        const auto* drive = sim_ ? sim_->formation_drive(unit.entity_id()) : nullptr;
+        const bool in_formation = drive && (!drive->direct_to_slot || formation_waypoint_);
+        if (sim_ && (in_formation || unit.formation_yield_for() ||
+                     (sidestepping() && sim_->avoids_unit_contact(unit)))) {
+            const bool starts_clear = formation_segment_clear(*sim_, unit, from, from);
+            const bool clear = starts_clear && formation_segment_clear(*sim_, unit, from, to);
+            // The shared route uses the actual footprint. A separate test
+            // on the 2 m grid can close the very gap that route selected.
+            if (in_formation && formation_waypoint_) return !clear;
+            if (starts_clear && !clear) return true;
+        }
         if (moho_active_ || !sim_ || !sim_->pathfinding_grid() || !sim_->pathfinder()) return false;
         const auto& grid = *sim_->pathfinding_grid();
         u32 gx = 0, gz = 0;
@@ -410,6 +435,12 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
         return grid.get(x, z) == map::CellPassability::Obstacle;
     };
     const auto wait_for_new_path = [&](const Quaternion& facing) {
+        if (moho_active_ && sidestepping() && sim_ && sim_->avoids_unit_contact(unit)) {
+            sidestep_ = false;
+            waypoints_.clear();
+            waypoint_index_ = 0;
+            moho_.request_repath();
+        }
         status_ = Status::WaitingForPath;
         // Refusing translation must not throw away the turn computed by
         // this drive step. Otherwise the same heading attempts the same
@@ -471,6 +502,10 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
             unit.note_drive(0, 0, max_speed, Unit::MotionTurn::Straight);
             return true;
         }
+        if (sim_ && sim_->avoid_formation_contact(unit, from, pos)) {
+            unit.note_drive(0, 0, max_speed, Unit::MotionTurn::Straight);
+            return true;
+        }
         unit.set_position(pos);
         unit.set_orientation(facing);
         unit.note_drive(speed, 0, max_speed, Unit::MotionTurn::Straight);
@@ -484,10 +519,10 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
         const Vector3& next = waypoints_[waypoint_index_ + 1];
         const f32 dx = wp.x - pos.x;
         const f32 dz = wp.z - pos.z;
+        const bool checked_detour = sidestepping() && sim_ && sim_->avoids_unit_contact(unit);
         // A sidestep point (M203c) is only a little off the path: it is
         // reached, not passed near.
-        const f32 tol = sidestep_ && waypoint_index_ == sidestep_index_ ? SIDESTEP_TOLERANCE
-                                                                        : WAYPOINT_TOLERANCE;
+        const f32 tol = sidestepping() ? SIDESTEP_TOLERANCE : WAYPOINT_TOLERANCE;
         const bool reached = dx * dx + dz * dz <= tol * tol;
         const f32 leg_x = next.x - wp.x, leg_z = next.z - wp.z;
         const f32 side = (pos.x - wp.x) * leg_z - (pos.z - wp.z) * leg_x;
@@ -500,9 +535,18 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
         // a factory rolloff need not detour within the building it leaves.
         const bool crossed =
             (pos.x - wp.x) * leg_x + (pos.z - wp.z) * leg_z > 0 &&
-            (moho_active_ || side * side <= tol * tol * (leg_x * leg_x + leg_z * leg_z) ||
+            ((moho_active_ && !checked_detour) ||
+             side * side <= tol * tol * (leg_x * leg_x + leg_z * leg_z) ||
              inside_obstacle());
         if (!reached && !crossed) break;
+        if (checked_detour && sim_->avoid_formation_contact(unit, pos, next)) {
+            if (!reached) break;
+            // The detour point is already reached. Turning back toward it
+            // would reset the stall on every small drive step.
+            if (++stalled_ >= CROWD_TICKS) wait_for_new_path(unit.orientation());
+            else unit.note_drive(0, 0, max_speed, Unit::MotionTurn::Straight);
+            return true;
+        }
         // Being near a corner is not enough when the unit's actual
         // position cannot see the next leg. Keep the corner until driving
         // toward it makes that segment clear, instead of replanning the
@@ -511,18 +555,20 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
             // Steering's temporary point is not a corner of the searched
             // route. Once reached, an obstructed return leg needs a new
             // path from here, not an endless wait on the completed sidestep.
-            if (sidestep_ && waypoint_index_ == sidestep_index_ && reached) {
+            if (sidestepping() && reached) {
                 wait_for_new_path(unit.orientation());
                 return true;
             }
             break;
         }
+        if (checked_detour) stalled_ = 0;
         ++waypoint_index_;
     }
     // Past its sidestep point, it looks again as it goes on (M203c).
     if (sidestep_ && waypoint_index_ > sidestep_index_) {
         sidestep_ = false;
         next_check_ = 0;
+        if (moho_active_ && sim_ && sim_->avoids_unit_contact(unit)) moho_.request_repath();
     }
     // Following a Moho path, a target outside the goal is driven through, and
     // its navigator, not the drive, says when it is there.
@@ -557,7 +603,9 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
 
     // There: within reach, and slow enough to stop in a tick (or the goal
     // has fallen behind it).
-    if (crowded || (final && dist <= ARRIVAL_TOLERANCE &&
+    const auto* shared = sim_ ? sim_->formation_drive(unit.entity_id()) : nullptr;
+    const f32 arrival = shared && shared->turning && !sidestepping() ? 0.05f : ARRIVAL_TOLERANCE;
+    if (crowded || (final && dist <= arrival &&
                     (std::abs(speed) <= brake * step + 1e-3f || std::abs(err) > REVERSE_ANGLE ||
                      dist <= 0.05f))) {
         unit.note_drive(0, 0, max_speed, Unit::MotionTurn::Straight);
@@ -633,9 +681,10 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
     // side by the units alone, and a point onto ground the unit won't fit
     // would hold it against it till it gave up the move.
     if (refused(pos)) {
-        if (sidestep_ && waypoint_index_ == sidestep_index_ &&
-            waypoint_index_ + 1 < waypoints_.size()) {
-            waypoints_.erase(waypoints_.begin() + static_cast<std::ptrdiff_t>(waypoint_index_));
+        if (sidestepping() && sidestep_index_ + 1 < waypoints_.size()) {
+            const auto first = waypoints_.begin() + static_cast<std::ptrdiff_t>(waypoint_index_);
+            const auto end = waypoints_.begin() + static_cast<std::ptrdiff_t>(sidestep_index_ + 1);
+            waypoints_.erase(first, end);
             sidestep_ = false;
             next_check_ = 0;
         }
@@ -646,6 +695,20 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
         unit.note_drive(0, 0, top, turning);
         return true;
     }
+    if (sim_ && sim_->avoid_formation_contact(unit, from, pos)) {
+        if (status_ == Status::Idle) {
+            unit.note_drive(0, 0, top, turning);
+            return false;
+        }
+        if (sidestepping() && sim_->avoids_unit_contact(unit) && ++stalled_ >= CROWD_TICKS) {
+            wait_for_new_path(level);
+            return true;
+        }
+        unit.set_orientation(facing);
+        unit.note_drive(0, 0, top, turning);
+        return true;
+    }
+    if (sidestepping() && (pos.x != from.x || pos.z != from.z)) stalled_ = 0;
     unit.set_position(pos);
     unit.set_orientation(facing);
     unit.note_drive(speed, stopping ? 0.0f : target, top, turning);

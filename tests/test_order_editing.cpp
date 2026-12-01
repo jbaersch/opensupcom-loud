@@ -703,7 +703,8 @@ TEST_CASE("A right button held moves the selection in formation, facing the drag
     CHECK_FALSE(input.formation_drag());
 }
 
-TEST_CASE("A right click let go before the formation settles moves to the formation's slots",
+TEST_CASE("A right click let go before the formation settles moves to the formation's slots "
+          "at the group's pace",
           "[order_edit][input][formation]") {
     World w;
     Unit& a = w.walker(10, 10);
@@ -715,7 +716,26 @@ TEST_CASE("A right click let go before the formation settles moves to the format
     const UnitCommand c = pending_order(*w.sim, a.entity_id());
     CHECK(c.type == CommandType::Move);
     CHECK(c.formation == "AttackFormation");
-    CHECK_FALSE(c.form_move);
+    CHECK(c.form_move);
+}
+
+TEST_CASE("A double right click sends the selection to the point in no formation",
+          "[order_edit][input][formation]") {
+    World w;
+    Unit& a = w.walker(10, 10);
+    Unit& b = w.walker(14, 10);
+    auto input = formation_input({a.entity_id(), b.entity_id()});
+    input.right_press(*w.sim, 60, 60, false, true);
+    CHECK_FALSE(input.formation_drag());
+    input.right_release(*w.sim);
+    // A player's order: scheduled for the beat (and broadcast), not applied at once.
+    CHECK(a.command_queue().empty());
+    const UnitCommand c = pending_order(*w.sim, a.entity_id());
+    CHECK(c.type == CommandType::Move);
+    CHECK(c.formation.empty());
+    CHECK_FALSE(c.formed);
+    CHECK(c.speed_cap == 0.0f);
+    CHECK(c.target_pos.x == 60.0f);
 }
 
 TEST_CASE("A Move given a formation sends each unit to its slot at its own pace",
@@ -747,6 +767,106 @@ TEST_CASE("A Move given a formation sends each unit to its slot at its own pace"
     CHECK_FALSE(ca.formed);
 }
 
+TEST_CASE("A layout move of aircraft alone keeps the slowest aircraft's pace",
+          "[order_edit][formation]") {
+    World w;
+    const char* code = R"(
+        local formations = {AttackFormation = function() return {{-1, 0}, {1, 0}} end}
+        function import() return formations end
+    )";
+    REQUIRE(luaL_loadbuffer(w.L, code, std::strlen(code), "formations") == 0);
+    REQUIRE(lua_pcall(w.L, 0, 0, 0) == 0);
+    Unit& slow = w.walker(10, 10);
+    Unit& fast = w.walker(14, 10);
+    slow.set_max_speed(3);
+    fast.set_max_speed(5);
+    for (Unit* u : {&slow, &fast}) {
+        u->set_motion_type("RULEUMT_Air");
+        u->set_layer("Air");
+        lua_newtable(w.L);
+        u->set_lua_table_ref(luaL_ref(w.L, LUA_REGISTRYINDEX));
+    }
+    UnitCommand c;
+    c.type = CommandType::Move;
+    c.target_pos = {60, 0, 60};
+    c.formation = "AttackFormation";
+    c.form_move = true;
+    w.sim->route_command({slow.entity_id(), fast.entity_id()}, c, true);
+    REQUIRE_FALSE(slow.command_queue().empty());
+    REQUIRE_FALSE(fast.command_queue().empty());
+    CHECK(slow.command_queue().front().speed_cap == 3.0f);
+    CHECK(fast.command_queue().front().speed_cap == 3.0f);
+}
+
+TEST_CASE("A quick Role Line keeps the slowest surface pace and puts support behind fighters",
+          "[role-formations][formation]") {
+    World w;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    w.sim->set_game_setup(std::move(setup));
+    Unit& light = w.walker(10, 10);
+    Unit& heavy = w.walker(14, 10);
+    Unit& support = w.walker(12, 7);
+    heavy.set_max_speed(2);
+    support.add_category("ENGINEER");
+    for (auto* member : {&light, &heavy, &support}) member->set_motion_type("RULEUMT_Land");
+
+    UnitCommand order;
+    order.type = CommandType::Move;
+    order.formation = osc::sim::kRoleLine;
+    order.target_pos = {60, 0, 60};
+    order.has_facing = true;
+    order.form_move = false;
+    w.sim->route_command({support.entity_id(), heavy.entity_id(), light.entity_id()}, order, true);
+
+    for (const Unit* member : {&light, &heavy, &support}) {
+        REQUIRE_FALSE(member->command_queue().empty());
+        const auto& assigned = member->command_queue().front();
+        CHECK(assigned.formed);
+        CHECK(assigned.speed_cap == 2.0f);
+        CHECK(assigned.formation == osc::sim::kRoleLine);
+        CHECK(assigned.command_id == light.command_queue().front().command_id);
+    }
+    const auto& light_slot = light.command_queue().front().target_pos;
+    const auto& heavy_slot = heavy.command_queue().front().target_pos;
+    const auto& support_slot = support.command_queue().front().target_pos;
+    CHECK(light_slot.z == heavy_slot.z);
+    CHECK(light_slot.x != heavy_slot.x);
+    CHECK(support_slot.z < heavy_slot.z);
+}
+
+TEST_CASE("A selected squad's slots stay shown after its formed order, tinted by class",
+          "[role-formations][input][formation]") {
+    World w;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    w.sim->set_game_setup(std::move(setup));
+    Unit& light = w.walker(10, 10);
+    Unit& heavy = w.walker(14, 10);
+    Unit& support = w.walker(12, 7);
+    support.add_category("ENGINEER");
+    for (auto* member : {&light, &heavy, &support}) member->set_motion_type("RULEUMT_Land");
+    UnitCommand order;
+    order.type = CommandType::Move;
+    order.formation = osc::sim::kRoleLine;
+    order.target_pos = {60, 0, 60};
+    order.has_facing = true;
+    order.form_move = false;
+    w.sim->route_command({support.entity_id(), heavy.entity_id(), light.entity_id()}, order, true);
+    auto input = formation_input({light.entity_id(), heavy.entity_id(), support.entity_id()});
+    const auto& ghosts = input.formation_ghosts(*w.sim);
+    REQUIRE(ghosts.size() == 3);
+    int supporters = 0;
+    for (const auto& ghost : ghosts) {
+        supporters += ghost.role == osc::sim::FormationMember::Role::Support;
+    }
+    CHECK(supporters == 1);
+    // Nothing is drawn once the squad has no formed order.
+    auto idle = formation_input({light.entity_id()});
+    light.clear_commands("test");
+    CHECK(idle.formation_ghosts(*w.sim).empty());
+}
+
 TEST_CASE("A left press in a drag formation takes the next script, from then on",
           "[order_edit][input][formation]") {
     World w;
@@ -775,6 +895,32 @@ TEST_CASE("A drag formation's scripts are formations.lua's air or surface ones",
     CHECK(osc::sim::formation_scripts(L, true) == std::vector<std::string>{"C"});
     CHECK(lua_gettop(L) == 0);
     lua_close(L);
+}
+
+TEST_CASE("A role line seats each unit in the order it already stands across the line",
+          "[order_edit][formation]") {
+    // Ids run against the units' places: the unit standing west has the
+    // highest id. By id it would cross all the others to reach its seat.
+    std::vector<osc::sim::FormationMember> units;
+    for (osc::u32 i = 0; i < 4; ++i) {
+        osc::sim::FormationMember u;
+        u.id = 10 + i;
+        u.position = {40.0f - 4.0f * static_cast<osc::f32>(i), 0, 10};
+        u.size = 1.0f;
+        units.push_back(u);
+    }
+    const auto slots = osc::sim::plan_formation(
+        nullptr, units, [](lua_State*, const osc::sim::FormationMember&) {}, nullptr,
+        std::string(osc::sim::kRoleLine), {40, 0, 60}, 0.0f);
+    REQUIRE(slots.size() == 4);
+    std::vector<std::pair<osc::f32, osc::u32>> by_x;
+    for (const auto& s : slots) by_x.emplace_back(s.position.x, s.unit_id);
+    std::sort(by_x.begin(), by_x.end());
+    // West to east: ids 13, 12, 11, 10, the order they stand.
+    CHECK(by_x[0].second == 13);
+    CHECK(by_x[1].second == 12);
+    CHECK(by_x[2].second == 11);
+    CHECK(by_x[3].second == 10);
 }
 
 TEST_CASE("A settled drag formation shows each unit's ghost in its slot, facing the drag",

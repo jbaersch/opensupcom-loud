@@ -5,6 +5,8 @@
 #include "lua/lua_state.hpp"
 #include "lua/moho_bindings.hpp"
 #include "lua/sim_bindings.hpp"
+#include "map/heightmap.hpp"
+#include "map/terrain.hpp"
 #include "sim/manipulator.hpp"
 #include "sim/shield.hpp"
 #include "sim/sim_state.hpp"
@@ -135,6 +137,81 @@ struct SharedBuildWorld {
 };
 
 } // namespace
+
+TEST_CASE("An approaching builder joins a site as soon as it can work from its position",
+          "[build][shared-site]") {
+    SharedBuildWorld world;
+    auto* first = world.builder(10, 14);
+    auto* helper = world.builder(20, 8);
+    helper->set_max_speed(2);
+    helper->set_max_build_distance(3);
+    world.build({first, helper});
+    world.tick(4);
+    REQUIRE(first->build_target_id() != 0);
+    REQUIRE(helper->navigator().busy());
+    CHECK(helper->build_target_id() == 0);
+
+    // It reaches working range before reaching the approach point.
+    helper->set_position({15, 0, 20});
+    helper->place_now();
+    world.tick();
+    CHECK(helper->build_target_id() == first->build_target_id());
+    CHECK_FALSE(helper->navigator().busy());
+    CHECK(world.sites().size() == 1);
+}
+
+TEST_CASE("A builder walks to another working position when the first is occupied",
+          "[build][shared-site][formation]") {
+    SharedBuildWorld world;
+    constexpr osc::u32 map_size = 64;
+    std::vector<osc::u16> heights((map_size + 1) * (map_size + 1), 0);
+    osc::map::Heightmap heightmap(map_size, map_size, 1.0f, std::move(heights));
+    world.sim.set_terrain(std::make_unique<osc::map::Terrain>(std::move(heightmap), 0.0f, false));
+    world.sim.build_pathfinding_grid();
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    world.sim.set_game_setup(setup);
+    world.sim.set_command_source(0, 0, true);
+
+    bool occupied_after_dispatch = false;
+    SECTION("A builder already occupies the approach") {}
+    SECTION("A builder occupies the approach after dispatch") {
+        occupied_after_dispatch = true;
+    }
+    auto* lead = world.builder(10, occupied_after_dispatch ? 28.0f : 17.5f);
+    auto* helper = world.builder(20, 9);
+    for (auto* unit : {lead, helper}) {
+        unit->set_motion_type("RULEUMT_Land");
+        unit->set_layer("Land");
+        unit->set_footprint_size(1, 1);
+        unit->set_footprints({.main = {.size_x = 1, .size_z = 1,
+                                      .caps = osc::blueprints::occupancy::kLand, .max_slope = 1}});
+        unit->set_max_speed(4);
+        unit->set_max_build_distance(3);
+        unit->set_drive({.max_accel = 20, .max_brake = 20, .turn_rate = 3, .rotate_on_spot = true});
+        unit->set_collision_shape({.type = osc::sim::CollisionShapeType::BOX, .sx = 0.35f, .sz = 0.35f});
+    }
+    REQUIRE(world.sim.avoids_unit_contact(*helper));
+    if (occupied_after_dispatch) {
+        world.build({helper});
+        world.tick();
+        REQUIRE(helper->navigator().status() == osc::sim::Navigator::Status::Moving);
+        REQUIRE(helper->navigator().goal().x == 17.5f);
+        REQUIRE(helper->navigator().goal().z == 20.0f);
+        lead->set_position({17.5f, 0, 20});
+        lead->place_now();
+        world.build({lead});
+    } else {
+        world.build({lead, helper});
+    }
+    world.tick(12);
+    REQUIRE(lead->build_target_id() != 0);
+    REQUIRE(helper->navigator().busy());
+    CHECK(helper->navigator().goal().z != 20.0f);
+    world.tick(120);
+    CHECK(helper->build_target_id() == lead->build_target_id());
+    CHECK(world.sites().size() == 1);
+}
 
 TEST_CASE("A group mobile build shares one site and sums work and resource requests",
           "[build][shared-site]") {

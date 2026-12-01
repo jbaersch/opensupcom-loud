@@ -58,11 +58,10 @@ bool GridLine::beyond_end() const {
     return static_cast<f32>(x_edge_) > x1_ || static_cast<f32>(z_edge_) > z1_;
 }
 
-bool footprint_clear_along_line(const blueprints::Footprint& fp, bool on_water,
-                                const map::Terrain& terrain, const OccupancyGrid& grid, Cell from,
-                                Cell to, f32 probe_x, f32 probe_z) {
-    GridLine line(1, static_cast<f32>(from.x) + probe_x, static_cast<f32>(from.z) + probe_z,
-                  static_cast<f32>(to.x) + probe_x, static_cast<f32>(to.z) + probe_z);
+namespace {
+
+bool footprint_clear_in_cells(GridLine line, const blueprints::Footprint& fp, bool on_water,
+                              const map::Terrain& terrain, const OccupancyGrid& grid) {
     // Tested before the end check: the first cell always is.
     for (;;) {
         const Cell raw = line.cell();
@@ -75,6 +74,17 @@ bool footprint_clear_along_line(const blueprints::Footprint& fp, bool on_water,
     }
 }
 
+} // namespace
+
+bool footprint_clear_along_line(const blueprints::Footprint& fp, bool on_water,
+                                const map::Terrain& terrain, const OccupancyGrid& grid, Cell from,
+                                Cell to, f32 probe_x, f32 probe_z) {
+    return footprint_clear_in_cells(
+        GridLine(1, static_cast<f32>(from.x) + probe_x, static_cast<f32>(from.z) + probe_z,
+                 static_cast<f32>(to.x) + probe_x, static_cast<f32>(to.z) + probe_z),
+        fp, on_water, terrain, grid);
+}
+
 bool cell_step_clear(const blueprints::Footprint& fp, bool on_water, const map::Terrain& terrain,
                      const OccupancyGrid& grid, Cell from, Cell to) {
     const auto along = [&](f32 px, f32 pz) {
@@ -84,6 +94,24 @@ bool cell_step_clear(const blueprints::Footprint& fp, bool on_water, const map::
     const bool main_diagonal = (to.x > from.x && to.z > from.z) || (to.x < from.x && to.z < from.z);
     if (main_diagonal) return along(kProbeLow, kProbeHigh) && along(kProbeHigh, kProbeLow);
     return along(kProbeLow, kProbeLow) && along(kProbeHigh, kProbeHigh);
+}
+
+bool world_step_clear(const blueprints::Footprint& fp, bool on_water,
+                      const map::Terrain& terrain, const OccupancyGrid& grid,
+                      f32 from_x, f32 from_z, f32 to_x, f32 to_z) {
+    // Convert center positions to the coordinate rounded by footprint_rect.
+    const f32 shift_x = (1.0f - fp.size_x) * 0.5f;
+    const f32 shift_z = (1.0f - fp.size_z) * 0.5f;
+    from_x += shift_x;
+    from_z += shift_z;
+    to_x += shift_x;
+    to_z += shift_z;
+    const bool forward = footprint_clear_in_cells(GridLine(1, from_x, from_z, to_x, to_z),
+                                                  fp, on_water, terrain, grid);
+    // The reverse traversal visits the other neighbor on a diagonal tie.
+    return forward && ((from_x == to_x || from_z == to_z) ||
+        footprint_clear_in_cells(GridLine(1, to_x, to_z, from_x, from_z),
+                                 fp, on_water, terrain, grid));
 }
 
 } // namespace osc::sim::path

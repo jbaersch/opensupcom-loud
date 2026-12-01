@@ -1334,6 +1334,7 @@ static int l_Damage(lua_State* L) {
                          ? static_cast<sim::Entity*>(lua_touserdata(L, -1))
                          : nullptr;
     lua_pop(L, 1);
+    u32 instigator_id = 0;
     if (target_e && target_e->is_unit() && sim) {
         auto* target_unit = static_cast<sim::Unit*>(target_e);
         // can_take_damage guard
@@ -1344,7 +1345,6 @@ static int l_Damage(lua_State* L) {
             target_unit->armor_type(), dtype);
         if (amount <= 0) return 0;
         // Track attacker
-        u32 instigator_id = 0;
         if (lua_istable(L, 1)) {
             lua_pushstring(L, "_c_object");
             lua_rawget(L, 1);
@@ -1369,7 +1369,14 @@ static int l_Damage(lua_State* L) {
         lua_pop(L, 1);
         // Fallback: directly reduce health if no OnDamage handler
         if (target_e && !target_e->destroyed()) {
-            target_e->set_health(target_e->health() - amount);
+            const f32 before = target_e->health();
+            target_e->set_health(before - amount);
+            if (sim && sim->combat_reactions_enabled() && target_e->is_unit() && instigator_id) {
+                if (const auto* attacker = sim->entity_registry().find(instigator_id)) {
+                    static_cast<sim::Unit*>(target_e)->observe_combat_hit(
+                        *attacker, before - target_e->health(), *sim);
+                }
+            }
         }
         return 0;
     }

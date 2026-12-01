@@ -400,6 +400,11 @@ static int platoon_order_to(lua_State* L, sim::CommandType type, int squad_arg) 
     for (auto& [formation, ids] : groups) {
         sim::UnitCommand order = cmd;
         order.formation = formation;
+        spdlog::debug("Platoon order tick={} army={} platoon={} plan='{}' id={} kind={} "
+                      "units={} formation='{}' goal=({:.1f},{:.1f})",
+                      sim->tick_count(), platoon->army_index(), platoon->platoon_id(),
+                      platoon->plan_name(), cmd_id, static_cast<int>(type), ids.size(), formation,
+                      pos.x, pos.z);
         sim->route_command(ids, order, false);
     }
     lua_pushnumber(L, cmd_id);

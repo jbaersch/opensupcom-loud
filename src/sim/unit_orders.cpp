@@ -11,11 +11,15 @@
 #include "sim/build_placement.hpp"
 #include "sim/build_site_props.hpp"
 #include "sim/entity_registry.hpp"
+#include "sim/formation.hpp"
 #include "sim/sim_state.hpp"
 #include "sim/work_range.hpp"
+#include "map/pathfinder.hpp"
+#include "map/pathfinding_grid.hpp"
 #include "map/terrain.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -61,6 +65,26 @@ f32 blueprint_economy_number(lua_State* L, const std::string& bp_id, const char*
 /// trying again: Moho's tasks return 10 there (a task waits 9 ticks and runs
 /// on the 10th), the brain hearing OnUnitCapLimitReached at each try at the cap.
 constexpr i32 kTaskRetryTicks = 10;
+// How long a factory waits for a unit it built to leave its skirt before it goes on.
+constexpr i32 kDoorClearTicks = static_cast<i32>(30 / SimState::SECONDS_PER_TICK);
+
+bool station_assist_enabled(const Unit& station) {
+    static const CategoryName kStationAssistPod{"STATIONASSISTPOD"};
+    static const CategoryName kRepair{"REPAIR"};
+    // LOUD labels the usual production bit as the area's on/off switch.
+    constexpr i32 kProductionBit = 4;
+    return station.auto_mode() && !station.get_script_bit(kProductionBit) && !station.is_paused() &&
+           !station.is_mobile() && station.parent_entity_id() == 0 && station.build_rate() > 0 &&
+           station.has_category(kStationAssistPod) && station.has_category(kRepair);
+}
+
+bool station_can_assist(const Unit& station, const Unit& target, const SimState& sim) {
+    const auto* army = target.army() >= 0 ? sim.army_at(static_cast<size_t>(target.army())) : nullptr;
+    return &station != &target && army && !army->is_civilian() && !target.destroyed() &&
+           !target.is_dying() &&
+           !target.has_unit_state("BeingReclaimed") &&
+           (target.army() == station.army() || sim.is_ally(station.army(), target.army()));
+}
 
 bool build_blocked_by_lobby_rules(const Unit& builder, const UnitCommand& cmd,
                                   const SimContext& ctx) {
@@ -301,6 +325,143 @@ void Unit::set_path_goal(const Vector3& goal, const SimContext& ctx) {
                         std::max(naval_draft_, fp.min_water_depth), false);
 }
 
+bool Unit::holds_standoff(f64 dt, const SimContext& ctx) const {
+    if (!ctx.sim || !ctx.sim->standoff_enabled() || !ctx.sim->army_has_player(army()) ||
+        !is_mobile() || command_queue_.empty() || nav_speed_ <= 0) {
+        return false;
+    }
+    if (reaction_.mode == CombatResponse::Mode::TakeCover) return false;
+    const UnitCommand& order = command_queue_.front();
+    const bool auto_attack = order.type == CommandType::Attack &&
+                             (order.from_guard || order.from_patrol || order.from_weapon_auto);
+    if (!auto_attack && order.type != CommandType::AggressiveMove &&
+        order.type != CommandType::Patrol) {
+        return false;
+    }
+    if (std::none_of(weapons_.begin(), weapons_.end(), [](const auto& weapon) {
+            return weapon->enabled && weapon->is_standoff_weapon();
+        })) {
+        return false;
+    }
+
+    // A stopped order keeps its real route. Look far enough along its active
+    // waypoints to brake, and let the normal coast step do the braking.
+    const auto waypoints = navigator_.remaining_waypoints();
+    if (waypoints.empty()) return false;
+    const f32 speed = std::max(std::abs(ground_speed_), nav_speed_);
+    const f32 brake = drive_.max_brake * accel_mult_;
+    const f32 stop_distance = brake > 0 ? speed * speed / (2 * brake) : 0;
+    // Keep the horizon when stopped. Otherwise decelerating clears the
+    // condition, allows another acceleration step, and can creep into range.
+    const f32 lookahead = stop_distance + speed * static_cast<f32>(dt);
+    f32 left = lookahead;
+    std::vector<Vector3> path{position()};
+    const auto append_segment = [&](const Vector3& point) {
+        const Vector3 start = path.back();
+        const f32 dx = point.x - start.x, dz = point.z - start.z;
+        const f32 length = std::sqrt(dx * dx + dz * dz);
+        if (length == 0) return;
+        if (length >= left) {
+            path.push_back({start.x + dx * left / length, start.y, start.z + dz * left / length});
+            left = 0;
+        } else {
+            path.push_back(point);
+            left -= length;
+        }
+    };
+    // A route opens on the centre of the cell the unit stands in; that is not a
+    // leg toward the enemy, however it lies against the unit's own spot.
+    const auto* grid = ctx.sim->pathfinding_grid();
+    u32 own_x = 0, own_z = 0;
+    if (grid) grid->world_to_grid(position().x, position().z, own_x, own_z);
+    for (size_t i = 0; i < waypoints.size(); ++i) {
+        u32 x = 0, z = 0;
+        if (grid && i + 1 < waypoints.size()) {
+            grid->world_to_grid(waypoints[i].x, waypoints[i].z, x, z);
+            if (x == own_x && z == own_z) continue;
+        }
+        append_segment(waypoints[i]);
+        if (left <= 0) break;
+    }
+    // Moho exposes only the current steering waypoint in the outer
+    // navigator. The rest of the actual path is in the army's path cells.
+    if (left > 0 && navigator_.moho_active()) {
+        const auto& moho = navigator_.moho_path();
+        const auto& cells = moho.path();
+        const auto aimed = moho.target();
+        auto it = std::find(cells.begin(), cells.end(), aimed);
+        if (it != cells.end()) {
+            for (++it; it != cells.end() && left > 0; ++it) {
+                append_segment({moho.target_x() + it->x - aimed.x, position().y,
+                                moho.target_z() + it->z - aimed.z});
+            }
+        }
+    }
+    if (path.size() < 2) return false;
+
+    // Coast brakes along actual velocity, which may still face into a
+    // weapon's reach while the next waypoint is bending away.
+    const f32 vx = velocity_.x, vz = velocity_.z;
+    const f32 velocity = std::sqrt(vx * vx + vz * vz);
+    const Vector3 coast_goal = velocity > 0
+        ? Vector3{position().x + vx * lookahead / velocity, position().y,
+                  position().z + vz * lookahead / velocity}
+        : position();
+
+    const auto& fp = footprint();
+    const f32 margin = 0.5f * std::max(fp.size_x, fp.size_z);
+    const auto blocks = [&](const Unit& enemy) {
+        if (enemy.destroyed() || enemy.is_dying() || enemy.is_being_built() ||
+            !ctx.sim->is_enemy(army(), enemy.army())) {
+            return false;
+        }
+        if (!(ctx.sim->recon_of(enemy, static_cast<u32>(army())) &
+              (SimState::kReconLOS | SimState::kReconOmni))) {
+            return false;
+        }
+
+        const Vector3& center = enemy.position();
+        const f32 start_x = position().x - center.x, start_z = position().z - center.z;
+        const f32 start_distance_sq = start_x * start_x + start_z * start_z;
+        const auto segment_distance_sq = [&](const Vector3& from, const Vector3& to) {
+            const f32 px = from.x - center.x, pz = from.z - center.z;
+            const f32 dx = to.x - from.x, dz = to.z - from.z;
+            const f32 length_sq = dx * dx + dz * dz;
+            const f32 fraction = length_sq > 0
+                ? std::clamp(-(px * dx + pz * dz) / length_sq, 0.0f, 1.0f)
+                : 0;
+            const f32 x = px + fraction * dx, z = pz + fraction * dz;
+            return x * x + z * z;
+        };
+        f32 closest_sq = segment_distance_sq(position(), coast_goal);
+        for (size_t i = 1; i < path.size(); ++i) {
+            closest_sq = std::min(closest_sq, segment_distance_sq(path[i - 1], path[i]));
+        }
+        // An order that takes the unit away must be able to escape.
+        if (closest_sq >= start_distance_sq) return false;
+
+        return std::any_of(enemy.weapons().begin(), enemy.weapons().end(), [&](const auto& gun) {
+            const f32 reach = gun->max_range + margin;
+            return gun->enabled && gun->is_standoff_weapon() && closest_sq <= reach * reach &&
+                   start_distance_sq >= gun->min_range * gun->min_range &&
+                   gun->can_pick(enemy, *this, ctx.sim, false);
+        });
+    };
+
+    // A moving threat only matters when it is the actual automatic target.
+    const Entity* target = auto_attack ? ctx.registry.find(order.target_id) : nullptr;
+    if (target && target->is_unit() && blocks(static_cast<const Unit&>(*target))) return true;
+    const f32 defense_reach = ctx.sim->standoff_defense_reach();
+    if (defense_reach <= 0) return false;
+    bool stopped = false;
+    ctx.registry.visit_units_in_radius(position().x, position().z, lookahead + defense_reach + margin,
+        [&](const Entity& entity) {
+            const auto& enemy = static_cast<const Unit&>(entity);
+            if (!stopped && &enemy != target && !enemy.is_mobile()) stopped = blocks(enemy);
+        });
+    return stopped;
+}
+
 bool Unit::ferry_fly(SimContext& ctx, const Vector3& to, bool through) {
     navigator_.set_speed_through_goal(through);
     const Vector3 heading = navigator_.goal();
@@ -323,6 +484,30 @@ bool Unit::approach_update(SimContext& ctx) {
 }
 
 bool Unit::tick_orders(f64 dt, SimContext& ctx, f32 econ_eff) {
+    if (ctx.sim && ctx.sim->combat_reactions_enabled() && tick_combat_reaction(ctx)) return true;
+    if (formation_yield_for_ != 0) {
+        // A parked member can finish an existing yield after it leaves its slot.
+        const auto* drive = ctx.sim ? ctx.sim->formation_drive(entity_id()) : nullptr;
+        const bool keeps_slot = drive && (drive->waiting || drive->direct_to_slot) &&
+                                !drive->arrived && !command_queue_.empty() &&
+                                drive->command == command_queue_.front().command_id;
+        const bool free =
+            (command_queue_.empty() || keeps_slot) && !immobile_ && parent_entity_id() == 0;
+        const auto* entity = ctx.registry.find(formation_yield_for_);
+        const auto* requester = entity && entity->is_unit() && !entity->destroyed()
+                              ? static_cast<const Unit*>(entity) : nullptr;
+        if (free && ctx.sim && requester && !requester->command_queue().empty() &&
+            requester->command_queue().front().command_id == formation_yield_order_ &&
+            ctx.sim->avoids_unit_contact(*requester) &&
+            navigator_.busy() && std::none_of(weapons_.begin(), weapons_.end(),
+                                             [](const auto& weapon) { return weapon->has_target(); })) {
+            nav_update();
+            return true;
+        }
+        formation_yield_for_ = 0;
+        formation_yield_order_ = 0;
+        release_navigator();
+    }
     const bool awaited = std::exchange(arm_awaited_, false);
     if (!awaited && !is_reclaiming() && !is_repairing() && !is_capturing() && !is_building() &&
         silo_assist_id_ == 0 &&
@@ -341,6 +526,8 @@ bool Unit::tick_orders(f64 dt, SimContext& ctx, f32 econ_eff) {
             circles_its_work() || flies_winged_on_guard(*this);
         if (!running) end_attack_run(*this);
     }
+    if (command_queue_.empty()) queue_station_assist(ctx);
+    if (destroyed() || !in_registry()) return false;
     while (!command_queue_.empty()) {
         note_queue_head();
         // Orders run script callbacks, which may destroy this unit (it stays
@@ -447,6 +634,58 @@ OrderStep Unit::order_stop(lua_State* L) {
     return OrderStep::Next;
 }
 
+std::optional<OrderStep> Unit::order_formation_march(const UnitCommand& order, SimContext& ctx) {
+    const auto* drive = ctx.sim ? ctx.sim->formation_drive(entity_id()) : nullptr;
+    if (!drive || drive->command != order.command_id) return std::nullopt;
+    if (drive->arrived || drive->unreachable) {
+        release_navigator();
+        command_queue_.pop_front();
+        return OrderStep::Next;
+    }
+    if (drive->waiting) {
+        if (navigator_.busy() && !navigator_.holding()) navigator_.hold(1, entity_id());
+        if (navigator_.busy()) nav_update(drive->pace);
+        return OrderStep::Hold;
+    }
+
+    const auto& requested = navigator_.goal();
+    if (drive->direct_to_slot) {
+        const bool changed = requested.x != drive->target.x || requested.z != drive->target.z;
+        if (!navigator_.is_moving() || changed) {
+            // Moho can finish at the destination cell before reaching the slot.
+            if (navigator_.ended() && !changed &&
+                formation_segment_clear(*ctx.sim, *this, position(), drive->target)) {
+                navigator_.set_formation_goal(drive->target);
+            } else {
+                set_path_goal(drive->target, ctx);
+            }
+        }
+        nav_update(drive->pace);
+        return OrderStep::Hold;
+    }
+    const f32 dx = drive->target.x - requested.x, dz = drive->target.z - requested.z;
+    // Keep a steering sidestep/hold already in progress. New targets are
+    // close along the common route, so there is no independent long chase.
+    if (!navigator_.busy() || navigator_.status() == Navigator::Status::WaitingForPath ||
+        (!navigator_.sidestepping() && !navigator_.holding() && dx * dx + dz * dz >= 0.25f)) {
+        const bool failed = navigator_.status() == Navigator::Status::WaitingForPath;
+        const bool clear = formation_segment_clear(*ctx.sim, *this, position(), drive->target);
+        if (clear && (!drive->assembling || !failed)) {
+            navigator_.set_formation_goal(drive->target);
+        } else if (drive->assembling ||
+                   (failed && !formation_segment_clear(*ctx.sim, *this, position(), position()))) {
+            // A new footprint may cover the unit while it is on the route.
+            // Let the native navigator find its way out of the blocked cell.
+            set_path_goal(drive->target, ctx);
+        } else {
+            ctx.sim->replan_formation_route(*this);
+            return OrderStep::Hold;
+        }
+    }
+    nav_update(drive->pace);
+    return OrderStep::Hold;
+}
+
 OrderStep Unit::order_move(UnitCommand& cmd, SimContext& ctx) {
     // Its move aborted by a Warp as it ran: Moho's move task hears it as a
     // failure and the order ends, the unit coasting to a stop
@@ -458,6 +697,9 @@ OrderStep Unit::order_move(UnitCommand& cmd, SimContext& ctx) {
             stop_air();
         }
         return OrderStep::Next;
+    }
+    if (cmd.formed && is_role_formation(cmd.formation)) {
+        if (const auto step = order_formation_march(cmd, ctx)) return *step;
     }
     if ((!navigator_.is_moving() && !navigator_.ended()) ||
         navigator_.goal().x != cmd.target_pos.x || navigator_.goal().z != cmd.target_pos.z) {
@@ -811,6 +1053,14 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
     auto& registry = ctx.registry;
     auto* L = ctx.L;
     const u32 order_id = cmd.command_id;
+    const auto log_wait = [&](const char* reason, u32 sample_window = 1) {
+        if (!ctx.sim || (ctx.sim->tick_count() + entity_id()) % 50 >= sample_window) return;
+        spdlog::debug("Build wait tick={} army={} unit={} order={} build={} reason={} "
+                      "at=({:.1f},{:.1f}) site=({:.1f},{:.1f}) nav={} goal=({:.1f},{:.1f})",
+                      ctx.sim->tick_count(), army(), entity_id(), order_id, cmd.blueprint_id,
+                      reason, position().x, position().z, cmd.target_pos.x, cmd.target_pos.z,
+                      static_cast<int>(navigator_.status()), navigator_.goal().x, navigator_.goal().z);
+    };
     if (build_target_id_ == 0) {
         if (!cmd.site_cleared && cmd.clearing_prop_id == 0) {
             // The site, as the task takes it: snapped to the footprint's
@@ -835,6 +1085,7 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
             }
         }
         if (cmd.clearing_prop_id != 0) {
+            log_wait("clearing-site");
             UnitCommand reclaim;
             reclaim.type = CommandType::Reclaim;
             reclaim.target_id = cmd.clearing_prop_id;
@@ -864,20 +1115,64 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
         }
         const f32 half_x = cmd.site_skirt_x * 0.5f;
         const f32 half_z = cmd.site_skirt_z * 0.5f;
-        const auto reachable = [&] {
-            const f32 skirt = std::max(cmd.site_skirt_x, cmd.site_skirt_z);
-            const f32 room = footprint_extent(*this) * 0.5f;
-            const bool on_site = std::abs(position().x - cmd.target_pos.x) <= half_x + room &&
-                                 std::abs(position().z - cmd.target_pos.z) <= half_z + room;
-            return !on_site && work_gap(*this, cmd.target_pos, skirt) <= max_build_distance_;
+        const f32 skirt = std::max(cmd.site_skirt_x, cmd.site_skirt_z);
+        const f32 room = footprint_extent(*this) * 0.5f;
+        const auto off_site = [&](const Vector3& at) {
+            return std::abs(at.x - cmd.target_pos.x) > half_x + room ||
+                   std::abs(at.z - cmd.target_pos.z) > half_z + room;
         };
-        if (!cmd.approached && !reachable()) {
-            if (effective_speed() <= 0) {
+        const bool in_range = work_gap(*this, cmd.target_pos, skirt) <= max_build_distance_;
+        const bool can_work_here = in_range && off_site(position());
+        const bool retrying = navigator_.status() == Navigator::Status::WaitingForPath;
+        const bool avoids_contact = ctx.sim && ctx.pathfinder && ctx.sim->avoids_unit_contact(*this);
+        // A friendly can occupy the stance after the path has been accepted.
+        const bool recheck_stance = avoids_contact &&
+            (!navigator_.busy() || (ctx.sim->tick_count() + entity_id()) % kTaskRetryTicks == 0);
+        if (!can_work_here && (!cmd.approached || retrying || recheck_stance)) {
+            if (!cmd.approached && effective_speed() <= 0) {
                 command_queue_.pop_front();
                 return OrderStep::Next;
             }
+            if (!cmd.approached && waits_out_task(cmd)) {
+                log_wait("retry-approach");
+                return OrderStep::Hold;
+            }
+            Vector3 goal = cmd.approached ? navigator_.goal()
+                                          : approach_point(*this, cmd.target_pos, half_x + 1, half_z + 1);
+            bool new_goal = !cmd.approached;
+            if (avoids_contact && ctx.sim->formation_position_occupied(*this, goal)) {
+                const auto site = cmd.target_pos;
+                const auto from = position();
+                const std::array<Vector3, 8> directions{{
+                    {-1, 0, 0}, {0, 0, -1}, {1, 0, 0}, {0, 0, 1},
+                    {-1, 0, -1}, {1, 0, -1}, {1, 0, 1}, {-1, 0, 1},
+                }};
+                f32 best_dist2 = std::numeric_limits<f32>::infinity();
+                for (const auto& direction : directions) {
+                    const Vector3 side{site.x + direction.x, site.y, site.z + direction.z};
+                    const auto at = approach_point(*this, side, site, half_x + 1, half_z + 1);
+                    const f32 dx = at.x - from.x, dz = at.z - from.z;
+                    const f32 dist2 = dx * dx + dz * dz;
+                    if (dist2 >= best_dist2 || !off_site(at) ||
+                        work_gap(*this, at, site, skirt) > max_build_distance_ ||
+                        !formation_segment_clear(*ctx.sim, *this, at, at) ||
+                        ctx.sim->formation_position_occupied(*this, at) ||
+                        !ctx.pathfinder->reachable(from.x, from.z, at.x, at.z, layer_, naval_draft_,
+                                                   is_amphibious() || is_hover())) continue;
+                    best_dist2 = dist2;
+                    goal = at;
+                }
+                if (std::isinf(best_dist2)) {
+                    log_wait("no-free-stance", kTaskRetryTicks);
+                    navigator_.abort_move();
+                    cmd.approached = false;
+                    cmd.task_wait = kTaskRetryTicks;
+                    return OrderStep::Hold;
+                }
+                new_goal = true;
+            }
             cmd.approached = true;
-            set_path_goal(approach_point(*this, cmd.target_pos, half_x + 1, half_z + 1), ctx);
+            if (new_goal) set_path_goal(goal, ctx);
         }
         // The task's first tick checks the site and sends the builder; it
         // aims from the next (Moho's TASKSTATE_Preparing returns 1).
@@ -885,14 +1180,18 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
             cmd.prepared = true;
             return OrderStep::Hold;
         }
-        if (cmd.approached && approach_update(ctx)) {
+        // Another builder may occupy the approach point. A valid work position
+        // can start or join the build without finishing that walk.
+        if (cmd.approached && !can_work_here && approach_update(ctx)) {
+            log_wait("approaching-site");
             return OrderStep::Hold;
         }
         // After the walk only range decides: the pathfinder may have moved
         // its goal onto the site
-        const f32 skirt = std::max(cmd.site_skirt_x, cmd.site_skirt_z);
-        const bool in_range = work_gap(*this, cmd.target_pos, skirt) <= max_build_distance_;
-        if (!reachable() && !(cmd.approached && in_range)) {
+        if (!can_work_here && !(cmd.approached && in_range)) {
+            spdlog::debug("Build cancelled army={} unit={} order={} build={}: "
+                          "approach ended outside work range",
+                          army(), entity_id(), order_id, cmd.blueprint_id);
             command_queue_.pop_front();
             return OrderStep::Next;
         }
@@ -907,6 +1206,7 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
 
         // Phase 2: Spawn skeleton unit
         if (waits_out_task(cmd)) {
+            log_wait("retry-foundation");
             return OrderStep::Hold;
         }
         if (build_blocked_by_lobby_rules(*this, cmd, ctx)) {
@@ -914,6 +1214,7 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
             return OrderStep::Next;
         }
         if (turns_to_face(cmd.target_pos)) {
+            log_wait("turning-to-site");
             return OrderStep::Hold;
         }
         if (!find_build_site_frame(registry, cmd.blueprint_id, cmd.target_pos) &&
@@ -923,6 +1224,7 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
             return destroyed() || !in_registry() ? OrderStep::Gone : OrderStep::Next;
         }
         if (awaits_arm() || waits_paused(cmd)) {
+            log_wait(paused_ ? "paused" : "aiming-build-arm");
             return OrderStep::Hold;
         }
         const u32 building = cmd.command_id; // cmd may go with the scripts' changes
@@ -930,7 +1232,9 @@ OrderStep Unit::order_build_mobile(UnitCommand& cmd, f64 dt, SimContext& ctx, f3
         const f32 bonus = cmd.rebuild_bonus;
         switch (start_build(cmd, registry, L)) {
         case BuildStart::Started: break;
-        case BuildStart::AtCap: return hold_for_unit_cap(building);
+        case BuildStart::AtCap:
+            log_wait("unit-cap", kTaskRetryTicks);
+            return hold_for_unit_cap(building);
         case BuildStart::Failed:
             if (!command_queue_.empty() && command_queue_.front().command_id == building)
                 command_queue_.pop_front();
@@ -981,6 +1285,7 @@ OrderStep Unit::order_build_in_place(UnitCommand& cmd, f64 dt, SimContext& ctx, 
     // off (holds_for_rolloff), and only then goes on to its next.
     if (cmd.rolloff_wait > 0) {
         if (holds_for_rolloff(cmd.rolloff_wait)) return OrderStep::Hold;
+        if (holds_for_door(cmd, ctx)) return OrderStep::Hold;
         return end_factory_build_order(cmd);
     }
     if (build_target_id_ == 0) {
@@ -1063,6 +1368,66 @@ bool Unit::holds_for_rolloff(i32& wait) const {
     return false;
 }
 
+bool Unit::holds_for_door(UnitCommand& cmd, SimContext& ctx) {
+    // The next unit starts once the last one is out of the skirt or moving out: a
+    // heavy unit the script's roll-off timer let go of while it stood still would
+    // otherwise block the door for the one behind it. A unit that stands there idle is sent
+    // out; the wait is bounded, so an unreachable exit never stops the queue.
+    // A player's factory only: the AI's own queues and platoons keep their pace.
+    if (!ctx.sim || !ctx.sim->army_has_player(army())) return false;
+    const f32 x0 = position().x - footprint_size_x() * 0.5f + skirt_offset_x();
+    const f32 z0 = position().z - footprint_size_z() * 0.5f + skirt_offset_z();
+    const f32 cx = x0 + skirt_size_x() * 0.5f, cz = z0 + skirt_size_z() * 0.5f;
+    const f32 hx = skirt_size_x() * 0.5f, hz = skirt_size_z() * 0.5f;
+    // The unit this order just built is the newest one the factory made.
+    Unit* built = nullptr;
+    ctx.registry.for_each_unit([&](Entity& entity) {
+        auto& other = static_cast<Unit&>(entity);
+        if (other.creator_id() == entity_id() && !other.destroyed() && !other.is_dying() &&
+            (!built || other.entity_id() > built->entity_id()))
+            built = &other;
+    });
+    Unit* inside = nullptr;
+    if (built && !built->is_being_built() && built->is_mobile() && !built->is_air_unit() &&
+        built->transport_id() == 0 && !built->moved_last_tick() && !built->busy() &&
+        !built->is_building()) {
+        const f32 reach = built->separation_radius();
+        const f32 dx = std::abs(built->position().x - cx), dz = std::abs(built->position().z - cz);
+        if (dx < hx + reach && dz < hz + reach) inside = built;
+    }
+    if (!inside) {
+        cmd.task_wait = 0;
+        return false;
+    }
+    if (cmd.task_wait <= 0) cmd.task_wait = kDoorClearTicks;
+    if (--cmd.task_wait <= 0) {
+        spdlog::debug("Factory {} door: unit {} still inside, going on", entity_id(),
+                      inside->entity_id());
+        return false;
+    }
+    // The order comes back here next tick, its roll-off wait spent.
+    cmd.rolloff_wait = 1;
+    // Only one with nothing to do: a unit with an order of its own keeps it.
+    if (inside->command_queue().empty() && !inside->navigator().busy() &&
+        (ctx.sim->tick_count() + entity_id()) % kTaskRetryTicks == 0) {
+        // Out along the way it stands from the door's centre, past the skirt's edge.
+        f32 ux = inside->position().x - cx, uz = inside->position().z - cz;
+        const f32 length = std::sqrt(ux * ux + uz * uz);
+        if (length < 1e-3f) { ux = 0; uz = 1; }
+        else { ux /= length; uz /= length; }
+        const f32 edge = std::min(ux != 0 ? hx / std::abs(ux) : 1e9f,
+                                  uz != 0 ? hz / std::abs(uz) : 1e9f);
+        const f32 out = edge + inside->separation_radius() + 1.5f;
+        UnitCommand away;
+        away.type = CommandType::Move;
+        away.target_pos = {cx + ux * out, inside->position().y, cz + uz * out};
+        inside->push_command(away, true);
+        spdlog::debug("Factory {} door: unit {} sent out to ({:.1f},{:.1f})", entity_id(),
+                      inside->entity_id(), away.target_pos.x, away.target_pos.z);
+    }
+    return true;
+}
+
 OrderStep Unit::end_factory_build_order(UnitCommand& cmd) {
     // Moho's command dispatch, a unit built: an order with more to make
     // counts down and builds the next at once; one done goes, or, on a
@@ -1117,7 +1482,12 @@ OrderStep Unit::order_patrol(UnitCommand& cmd, SimContext& ctx) {
             refuel.target_pos = pad->position();
             return break_off(std::move(refuel));
         }
-        if (Entity* enemy = find_patrol_target(cmd, ctx)) {
+        const bool squad_advance = ctx.sim && ctx.sim->role_formations_enabled() &&
+                                   cmd.type == CommandType::AggressiveMove && cmd.formed &&
+                                   is_role_formation(cmd.formation);
+        // The weapons still acquire targets. Keep this common move at the
+        // head, so a fast member cannot enter a separate attack chase.
+        if (Entity* enemy = squad_advance ? nullptr : find_patrol_target(cmd, ctx)) {
             UnitCommand attack;
             attack.type = CommandType::Attack;
             attack.target_id = enemy->entity_id();
@@ -1140,6 +1510,9 @@ OrderStep Unit::order_patrol(UnitCommand& cmd, SimContext& ctx) {
             }
             return break_off(std::move(order));
         }
+    }
+    if (cmd.type == CommandType::AggressiveMove && cmd.formed && is_role_formation(cmd.formation)) {
+        if (const auto step = order_formation_march(cmd, ctx)) return *step;
     }
     if ((!navigator_.is_moving() && !navigator_.ended()) ||
         navigator_.goal().x != cmd.target_pos.x || navigator_.goal().z != cmd.target_pos.z) {
@@ -1331,6 +1704,19 @@ OrderStep Unit::order_repair(UnitCommand& cmd, f64 dt, SimContext& ctx, f32 econ
     if (!rtarget || rtarget->destroyed() || !rtarget->is_unit()) {
         return done();
     }
+    const bool patrol_work = cmd.from_patrol && command_queue_.size() > 1 &&
+                             command_queue_[1].type == CommandType::Patrol && ctx.sim &&
+                             autonomous_patrol_work_enabled(*ctx.sim);
+    if (patrol_work && !cmd.approached && repair_target_id_ != target_id &&
+        build_target_id_ != target_id &&
+        !can_start_patrol_work(static_cast<const Unit&>(*rtarget), ctx)) {
+        return done();
+    }
+    if (cmd.from_station_assist &&
+        (command_queue_.size() > 1 || !station_assist_enabled(*this) || !ctx.sim ||
+         !station_can_assist(*this, static_cast<const Unit&>(*rtarget), *ctx.sim))) {
+        return done();
+    }
     // Repair tasks also assist an enhancement or a silo work item. Keep
     // its kind and identity in the existing serialized command blueprint
     // lane: a replacement work item must retire the old inherited work.
@@ -1395,10 +1781,18 @@ OrderStep Unit::order_repair(UnitCommand& cmd, f64 dt, SimContext& ctx, f32 econ
                                              runit.skirt_size_z() * 0.5f + 1),
                               ctx);
             }
-            if (cmd.approached && approach_update(ctx)) {
+            const bool leave_patrol_approach = patrol_work && (gap <= max_build_distance_ ||
+                (cmd.approached && ctx.sim->avoids_unit_contact(*this) &&
+                 (ctx.sim->tick_count() + entity_id()) % kTaskRetryTicks == 0 &&
+                 ctx.sim->formation_position_occupied(*this, navigator_.goal())));
+            if (cmd.approached && !leave_patrol_approach && approach_update(ctx)) {
                 return OrderStep::Hold;
             }
             if (gap > max_build_distance_) {
+                if (patrol_work) command_queue_[1].patrol_claimed.push_back(target_id);
+                return done();
+            }
+            if (patrol_work && cmd.approached && !can_start_patrol_work(runit, ctx)) {
                 return done();
             }
         } else if (gap > 2 * max_build_distance_) {
@@ -1743,14 +2137,25 @@ namespace {
 // a box about the guard point, ranked by the worker's 3-D distance to a
 // candidate's focus unit or the candidate's own work. There is no global
 // preference for construction over a nearer damaged unit.
-Unit* point_guard_work(Unit& worker, const UnitCommand& guard, SimContext& ctx) {
+Unit* nearby_assist_work(Unit& worker, const Vector3& center, SimContext& ctx,
+                         bool station_assist = false) {
     if (!ctx.sim || worker.build_rate() <= 0) return nullptr;
-    const bool rebuilder = worker.has_category("REBUILDER");
+    const bool rebuilder = !station_assist && worker.has_category("REBUILDER");
     if (!rebuilder && !worker.has_category("REPAIR")) return nullptr;
     const f32 radius = worker.guard_scan_radius();
     const auto candidates =
-        ctx.registry.units_in_rect(guard.target_pos.x - radius, guard.target_pos.z - radius,
-                                   guard.target_pos.x + radius, guard.target_pos.z + radius);
+        ctx.registry.units_in_rect(center.x - radius, center.z - radius,
+                                   center.x + radius, center.z + radius);
+    const auto needs_work = [&](Unit& unit) {
+        return unit.is_being_built() || unit.health() < unit.max_health() ||
+               unit.shield_needs_repair(ctx.registry, ctx.L) ||
+               (!unit.is_paused() && (unit.is_enhancing() || unit.silo_building()));
+    };
+    const auto can_start_station_work = [&](Unit& unit) {
+        return station_can_assist(worker, unit, *ctx.sim) &&
+               work_gap(worker, unit.position(), skirt_extent(unit)) <= worker.max_build_distance() &&
+               needs_work(unit);
+    };
     u32 best_id = 0;
     f32 best_distance = std::numeric_limits<f32>::infinity();
     for (Entity* entity : candidates) {
@@ -1760,6 +2165,11 @@ Unit* point_guard_work(Unit& worker, const UnitCommand& guard, SimContext& ctx) 
             candidate.velocity().z != 0)
             continue;
         const Vector3 at = candidate.position();
+        if (station_assist) {
+            const f32 dx = at.x - center.x, dy = at.y - center.y, dz = at.z - center.z;
+            if (dx * dx + dy * dy + dz * dz > radius * radius ||
+                candidate.has_unit_state("BeingReclaimed")) continue;
+        }
         if (ctx.terrain) {
             f32 x0 = 0, z0 = 0;
             f32 x1 = static_cast<f32>(ctx.terrain->map_width());
@@ -1791,30 +2201,31 @@ Unit* point_guard_work(Unit& worker, const UnitCommand& guard, SimContext& ctx) 
                    !ctx.sim->is_ally(worker.army(), candidate.army())) {
             continue;
         }
-        u32 focus = candidate.focus_entity_id();
-        if (focus == 0) focus = candidate.build_target_id();
-        if (focus == 0) focus = candidate.repair_target_id();
-        if (focus == 0) focus = candidate.capture_target_id();
-        if (focus == 0) focus = candidate.reclaim_target_id();
-        Entity* focus_entity = ctx.registry.find(focus);
-        // The native area branch takes any unit focus here. Its separate
-        // tracked-unit branch filters reclaiming/healthy focus; applying
-        // that filter here would change the original area's selection.
-        Unit* work = focus_entity && !focus_entity->destroyed() && focus_entity->is_unit()
-                         ? static_cast<Unit*>(focus_entity)
-                         : nullptr;
-        if (!work) {
-            const bool needs_work =
-                candidate.is_being_built() || candidate.health() < candidate.max_health() ||
-                candidate.shield_needs_repair(ctx.registry, ctx.L) ||
-                (!candidate.is_paused() && (candidate.is_enhancing() || candidate.silo_building()));
-            if (worker.destroyed() || !worker.in_registry()) return nullptr;
-            if (!needs_work || candidate.destroyed() ||
-                ctx.registry.find(candidate.entity_id()) != &candidate)
-                continue;
+        // A station checks the candidate itself before its focus. Explicit
+        // point guards use the native guard task's focus-first selection.
+        Unit* work = nullptr;
+        if (station_assist && can_start_station_work(candidate)) {
             work = &candidate;
         }
-        if (work->is_dying()) continue;
+        if (worker.destroyed() || !worker.in_registry()) return nullptr;
+        if (!work && !candidate.destroyed()) {
+            u32 focus = candidate.focus_entity_id();
+            if (focus == 0) focus = candidate.build_target_id();
+            if (focus == 0) focus = candidate.repair_target_id();
+            if (focus == 0) focus = candidate.capture_target_id();
+            if (focus == 0) focus = candidate.reclaim_target_id();
+            Entity* focus_entity = ctx.registry.find(focus);
+            if (focus_entity && !focus_entity->destroyed() && focus_entity->is_unit()) {
+                auto& focused = static_cast<Unit&>(*focus_entity);
+                if (!station_assist || can_start_station_work(focused)) {
+                    work = &focused;
+                }
+            }
+        }
+        if (!station_assist && !work && needs_work(candidate)) work = &candidate;
+        if (worker.destroyed() || !worker.in_registry()) return nullptr;
+        if (!work || work->destroyed() || work->is_dying() ||
+            ctx.registry.find(work->entity_id()) != work) continue;
         const f32 dx = work->position().x - worker.position().x;
         const f32 dy = work->position().y - worker.position().y;
         const f32 dz = work->position().z - worker.position().z;
@@ -1833,6 +2244,25 @@ Unit* point_guard_work(Unit& worker, const UnitCommand& guard, SimContext& ctx) 
 
 } // namespace
 
+void Unit::queue_station_assist(SimContext& ctx) {
+    if (!ctx.sim || !station_assist_enabled(*this)) return;
+    constexpr u32 kScanTicks = 6;
+    if (ctx.sim->tick_count() % kScanTicks != entity_id() % kScanTicks) return;
+
+    Unit* work = nearby_assist_work(*this, position(), ctx, true);
+    if (!work || !in_registry() || destroyed() || !command_queue_.empty() ||
+        !station_assist_enabled(*this)) {
+        return;
+    }
+    UnitCommand repair;
+    repair.type = CommandType::Repair;
+    repair.target_id = work->entity_id();
+    repair.target_pos = work->position();
+    repair.command_id = ctx.sim->next_command_id();
+    repair.from_station_assist = true;
+    command_queue_.push_back(std::move(repair));
+}
+
 OrderStep Unit::order_guard_point(UnitCommand& cmd, SimContext& ctx) {
     // A place to guard (IssueGuard at a position): Moho's guard task with
     // no guarded unit, its reference the point.
@@ -1845,7 +2275,7 @@ OrderStep Unit::order_guard_point(UnitCommand& cmd, SimContext& ctx) {
     }
     if (scan) {
         const u32 order_id = cmd.command_id;
-        Unit* work = point_guard_work(*this, cmd, ctx);
+        Unit* work = nearby_assist_work(*this, cmd.target_pos, ctx);
         if (destroyed() || !in_registry()) return OrderStep::Gone;
         if (command_queue_.empty() || &command_queue_.front() != &cmd ||
             command_queue_.front().command_id != order_id)
@@ -2089,6 +2519,21 @@ OrderStep Unit::order_guard(UnitCommand& cmd, f64 dt, SimContext& ctx, f32 econ_
                 }
             }
         }
+    } else if (repairs && !rebuilder && target_unit->is_enhancing() && !target_unit->is_paused() &&
+               target_unit->enhance_build_time_ > 0 && !needs_repair() &&
+               within_reach(*target_unit, true, false)) {
+        // Help an enhancement within reach: a repair order takes it up as work
+        // (see order_repair), ahead of the guard, which carries on when it is
+        // done. Out of reach the guard follows, as for any other work. The
+        // order runs next tick, so one that ends at once costs a tick.
+        UnitCommand help;
+        help.type = CommandType::Repair;
+        help.target_id = cmd.target_id;
+        help.target_pos = target->position();
+        help.command_id = cmd.command_id;
+        help.from_guard = true;
+        command_queue_.push_front(std::move(help));
+        return OrderStep::Hold;
     } else if (repairs && !rebuilder && target_unit->silo_building() && !target_unit->is_paused() &&
                (silo_assist_id_ == cmd.target_id || !needs_repair())) {
         // Assist a silo's missile: this unit's build power on it, at

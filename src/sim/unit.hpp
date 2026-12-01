@@ -297,6 +297,16 @@ public:
     // Navigation
     Navigator& navigator() { return navigator_; }
     const Navigator& navigator() const { return navigator_; }
+    u32 standoff_order() const { return standoff_order_; }
+    bool deliberately_holding_route() const {
+        return (standoff_order_ != 0 && !command_queue_.empty() &&
+                standoff_order_ == command_queue_.front().command_id) ||
+               (reaction_.mode == CombatResponse::Mode::FightBack && !is_air_unit());
+    }
+    bool taking_cover() const { return reaction_.mode == CombatResponse::Mode::TakeCover; }
+    void yield_to_formation(u32 requester, u32 order, const Vector3& target);
+    u32 formation_yield_for() const { return formation_yield_for_; }
+    u32 formation_yield_order() const { return formation_yield_order_; }
     bool is_moving() const { return navigator_.is_moving(); }
 
     // Economy
@@ -701,6 +711,13 @@ public:
     void set_vet_level(u8 level) { vet_level_ = level; }
     const std::vector<std::pair<u32, f32>>& damage_contributions() const { return damage_contributions_; }
     void record_damage(u32 attacker_id, f32 amount);
+    void clear_combat_tactics();
+    void observe_player_order(const UnitCommand& order, u32 tick, bool replace_queue);
+    void observe_combat_hit(const Entity& attacker, f32 loss, const SimState& sim);
+    u32 retaliation_target() const;
+    u32 formation_threat() const;
+    bool accepts_formation_fire() const;
+    void fingerprint_combat_tactics(Fnv& fingerprint) const;
     void clear_damage_contributions() { damage_contributions_.clear(); }
 
     // Stats/telemetry system
@@ -1511,7 +1528,10 @@ private:
     /// `speed_cap` if set (a formation keeping its slowest unit's pace). True
     /// while the move goes on, as the last motion step left it.
     bool nav_update(f32 speed_cap = 0);
-    bool nav_step(f64 dt, const map::Terrain* terrain);
+    bool nav_step(f64 dt, SimContext& ctx);
+    /// Logs a move that has gone nowhere for a while, with what holds it.
+    void note_nav_progress(SimContext& ctx);
+    bool holds_standoff(f64 dt, const SimContext& ctx) const;
     void set_course(const AirCourse& course);
     /// Moho's one CalcMove* a tick: the course its orders set, else its navigator's step.
     bool step_course(f64 dt, SimContext& ctx);
@@ -1541,6 +1561,9 @@ private:
     void stay_aboard(f64 dt, SimContext& ctx);
     /// Run orders from the head of the queue until one holds (unit_orders.cpp).
     bool tick_orders(f64 dt, SimContext& ctx, f32 econ_eff);
+    bool tick_combat_reaction(SimContext& ctx);
+    std::optional<OrderStep> order_formation_march(const UnitCommand& order, SimContext& ctx);
+    void queue_station_assist(SimContext& ctx);
     /// An order's first run (on a patrol, each leg's): what Moho's task
     /// does as it is made. A Move, Patrol, Guard or Attack drops the weapons'
     /// targets of an immobile NeedUnpack unit, so its weapon packs up and
@@ -1579,6 +1602,9 @@ private:
     /// Whether a factory whose unit is built still holds for the roll-off,
     /// counting `wait` down (see the definition).
     bool holds_for_rolloff(i32& wait) const;
+    /// Whether a factory whose roll-off is over still holds its next order because
+    /// a unit it built stands in its skirt (see the definition).
+    bool holds_for_door(UnitCommand& cmd, SimContext& ctx);
     /// Whether a task the unit cap or a pause stopped still waits, counting
     /// its task_wait down (it tries again once that runs out).
     static bool waits_out_task(UnitCommand& cmd);
@@ -1620,6 +1646,8 @@ private:
     /// What a patrolling PATROLHELPER breaks off to reclaim or repair
     /// (Moho's EvaluatePatrolReclaimAttack), or null.
     Entity* find_patrol_work(const UnitCommand& cmd, SimContext& ctx);
+    bool autonomous_patrol_work_enabled(const SimState& sim) const;
+    bool can_start_patrol_work(const Unit& target, const SimContext& ctx) const;
     OrderStep order_reclaim(UnitCommand& cmd, f64 dt, SimContext& ctx);
     OrderStep reclaim_work(UnitCommand& cmd, f64 dt, SimContext& ctx);
     OrderStep order_repair(UnitCommand& cmd, f64 dt, SimContext& ctx, f32 econ_eff);
@@ -1726,6 +1754,19 @@ private:
     /// Unit::FindPlatform): the first of its army's idle staging platforms
     /// in reach with room for it; null when it needs none or finds none.
     Unit* find_platform(SimContext& ctx);
+    /// Whether this aircraft can use `pad`: an idle, finished staging platform
+    /// above water, inside the playable area, with room for it.
+    bool platform_available(Unit& pad, const SimContext& ctx) const;
+    /// Whether `pad` has room for this aircraft.
+    bool platform_has_room(Unit& pad) const;
+    /// An aircraft away from its base (no building of its army within a base's
+    /// reach) or short of fuel sends itself home: to the nearest idle staging
+    /// platform of its army with room, else to its nearest factory when away.
+    /// False at a base without a usable pad (an idle aircraft lands there), or
+    /// with no place to go.
+    bool seek_refuge(SimContext& ctx);
+    /// Some building of its army within a base's reach of it.
+    bool near_own_base(SimContext& ctx) const;
     /// Fuel (Moho's CUnitMotion::ProcessFuelLevels): it refuels and repairs
     /// docked at `platform`, and burns in flight. False if a script killed it.
     bool tick_fuel(f64 dt, SimContext& ctx, Unit* platform);
@@ -1833,6 +1874,7 @@ private:
     void update_motion_turn(lua_State* L);
     Drive drive_;
     f32 ground_speed_ = 0;
+    u32 standoff_order_ = 0; ///< The current order intentionally held in the preceding motion phase.
     f32 target_speed_ = 0;
     f32 top_speed_ = 0;
     bool drove_ = false; ///< the navigator drove it this tick
@@ -2043,6 +2085,27 @@ private:
     bool nav_requested_ = false;
     AirCourse course_;
     f32 nav_speed_ = 0;
+    Vector3 nav_stall_at_{}; // where the move under way last made headway
+    u32 nav_stall_tick_ = 0; // and when (0: none yet)
+    u32 formation_yield_for_ = 0;
+    u32 formation_yield_order_ = 0;
+    struct Insistence {
+        CommandType type = CommandType::Stop;
+        Vector3 position;
+        u32 target = 0, order = 0, first_tick = 0;
+        u8 count = 0;
+    } insistence_;
+    struct HostilePressure {
+        u32 attacker = 0, first = 0;
+        f32 damage = 0;
+        u8 count = 0;
+    } retaliation_hits_, cover_hits_;
+    struct CombatResponse {
+        enum class Mode : u8 { None, FightBack, TakeCover };
+        Mode mode = Mode::None;
+        u32 target = 0, attacker = 0, started = 0, last_hit = 0, last_answer = 0, cover_checked = 0;
+        Vector3 position;
+    } reaction_;
     f32 current_altitude_ = 0;   // actual Y offset above terrain
     f32 max_airspeed_ = 0;       // from blueprint Air.MaxAirspeed (fallback: max_speed_)
     f32 turn_rate_rad_ = 0;      // yaw rate rad/s, from Air.TurnSpeed (rad/s)

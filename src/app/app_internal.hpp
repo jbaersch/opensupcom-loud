@@ -168,6 +168,15 @@ extern u32 g_rng_trace_from;
 extern u32 g_rng_trace_to;
 extern bool g_moho_pathing;
 extern bool g_moho_random;
+struct LocalTacticsOptions {
+    bool standoff = false;
+    bool reactions = false;
+    bool formations = false;
+    bool loud_ai_staging = false;
+    bool patrol_work = false;
+};
+extern LocalTacticsOptions g_local_tactics;
+void apply_local_tactics(osc::sim::GameSetup& setup);
 bool recorded_moho_pathing(const sim::Replay& recording);
 extern std::string g_record_path;
 bool write_recording(const sim::SimState& sim, const std::string& path);

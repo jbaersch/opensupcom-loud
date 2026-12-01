@@ -91,7 +91,8 @@ public:
     /// quads. Uses this frame's strategic zoom, NIS gate and icon scale.
     void append_formation_icon(const sim::Vector3& position, const std::string& path,
                                const GPUTexture& texture, const std::array<f32, 16>& vp,
-                               u32 viewport_w, u32 viewport_h);
+                               u32 viewport_w, u32 viewport_h,
+                               const std::array<f32, 3>& tint);
 
     /// A minimap's icons, the map drawn at `area`: its own world view through
     /// the same pass (faf-re CUIWorldView::Render), fully zoomed out.

@@ -104,6 +104,9 @@ private:
 class StateReader {
 public:
     explicit StateReader(const std::vector<u8>& in) : b_(in) {}
+    /// The snapshot's format version, for fields added after 84.
+    u32 version() const { return version_; }
+    void set_version(u32 v) { version_ = v; }
     bool ok() const { return error_.empty(); }
     const std::string& error() const { return error_; }
     void fail(std::string what) {
@@ -173,6 +176,7 @@ public:
     }
 
 private:
+    u32 version_ = 0;
     const std::vector<u8>& b_;
     size_t pos_ = 0;
     std::string error_;

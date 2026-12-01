@@ -13,6 +13,7 @@
 #include "sim/anim_cache.hpp"
 #include "sim/bone_cache.hpp"
 #include "audio/sound_manager.hpp"
+#include "core/dmath.hpp"
 #include "core/profiler.hpp"
 #include "core/test_status.hpp"
 #include "map/pathfinder.hpp"
@@ -915,9 +916,11 @@ void SimState::build_pathfinding_grid() {
     if (!terrain_) return;
     // Reset pathfinder first — it holds a reference to the old grid
     pathfinder_.reset();
+    // One cell per footprint cell: a 1 m building blocks a metre of ground, so
+    // a gap of a metre between buildings stays open to a unit that fits it.
     pathfinding_grid_ = std::make_unique<map::PathfindingGrid>(
         terrain_->heightmap(), terrain_->water_elevation(),
-        terrain_->has_water());
+        terrain_->has_water(), 1);
     pathfinder_ = std::make_unique<map::Pathfinder>(*pathfinding_grid_);
     spdlog::info("Built pathfinding grid: {}x{} cells (cell_size={})",
                  pathfinding_grid_->grid_width(),
@@ -1409,7 +1412,7 @@ std::map<u32, SimState::QueueWithPending> SimState::queues_with_pending() const 
 }
 
 void SimState::route_player_command(const std::vector<u32>& unit_ids, const UnitCommand& command,
-                                    bool clear_existing) {
+                                    bool clear_existing, bool loose) {
     // Moho's UI splits these three by the RALLYPOINT category
     // (SplitSelectionByRallyPointCategory in its move, patrol and
     // call-transport arms); any other order goes to the selection as it is.
@@ -1423,7 +1426,31 @@ void SimState::route_player_command(const std::vector<u32>& unit_ids, const Unit
                                  static_cast<const Unit*>(e)->has_category("RALLYPOINT");
         (rally_point ? rally : others).push_back(id);
     }
-    if (!others.empty()) route_command(others, command, clear_existing);
+    if (!others.empty()) {
+        UnitCommand player_order = command;
+        // A loose order keeps what the player gave it: no default layout.
+        if (!loose && human_input_active_ && role_formations_enabled_ && others.size() > 1 &&
+            player_order.formation.empty() &&
+            (player_order.type == CommandType::Move ||
+             player_order.type == CommandType::AggressiveMove)) {
+            player_order.formation =
+                is_role_formation(player_formation_) ? player_formation_ : std::string(kRoleLine);
+            player_order.form_move = true;
+        } else if (!loose && human_input_active_ && others.size() > 1 &&
+                   !player_order.formation.empty() &&
+                   (player_order.type == CommandType::Move ||
+                    player_order.type == CommandType::AggressiveMove)) {
+            // A layout the player chose keeps its pace on the way, as the stock
+            // formations do: a click without a drag is still a formation move.
+            player_order.form_move = true;
+        }
+        spdlog::debug("Player order tick={} type={} units={} formation='{}' form_move={} "
+                      "human_input={} role_formations={} chosen='{}'",
+                      tick_count_, static_cast<int>(command.type), others.size(),
+                      player_order.formation, player_order.form_move, human_input_active_,
+                      role_formations_enabled_, player_formation_);
+        route_command(others, player_order, clear_existing);
+    }
     if (!rally.empty()) {
         UnitCommand factory = command;
         factory.factory = true;
@@ -1455,26 +1482,102 @@ void SimState::apply_factory_command(const std::vector<u32>& unit_ids, const Uni
 std::vector<std::pair<u32, UnitCommand>>
 SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitCommand& command) const {
     std::vector<std::pair<u32, UnitCommand>> out;
-    if (!command.formation.empty() &&
+    const bool roles = is_role_formation(command.formation);
+    if (!command.formation.empty() && (!roles || role_formations_enabled_) &&
         (command.type == CommandType::Move || command.type == CommandType::AggressiveMove)) {
         const auto slots = plan_formation(
             L_, entity_registry_, terrain_.get(), unit_ids, command.formation, command.target_pos,
             command.has_facing ? std::optional<f32>(command.facing) : std::nullopt);
+        if (slots.empty()) {
+            spdlog::debug("Formation plan empty tick={} order={} layout='{}' units={}", tick_count_,
+                          command.command_id, command.formation, unit_ids.size());
+        }
         if (!slots.empty()) {
-            // The formation keeps its slowest surface unit's pace.
+            // The formation keeps its slowest unit's pace: a role layout's aircraft
+            // too, a scripted layout's surface units only.
             f32 pace = 0;
+            Vector3 center{};
+            size_t center_count = 0;
+            f32 air_pace = 0;
             for (const auto& slot : slots) {
                 const auto* u = static_cast<const Unit*>(entity_registry_.find(slot.unit_id));
-                if (!u || u->is_air_unit() || u->effective_speed() <= 0) continue;
+                if (!u) continue;
+                if (roles) {
+                    center.x += u->position().x;
+                    center.z += u->position().z;
+                    ++center_count;
+                }
+                if (u->effective_speed() <= 0) continue;
+                if (u->is_air_unit()) {
+                    air_pace = air_pace > 0 ? std::min(air_pace, u->effective_speed())
+                                            : u->effective_speed();
+                    continue;
+                }
                 pace = pace > 0 ? std::min(pace, u->effective_speed()) : u->effective_speed();
+            }
+            // Aircraft only set the pace of a group with no surface unit in it.
+            if (pace <= 0) pace = air_pace;
+            f32 heading = command.facing;
+            if (roles && !command.has_facing && center_count > 0) {
+                const auto count = static_cast<f32>(center_count);
+                const f32 dx = command.target_pos.x - center.x / count;
+                const f32 dz = command.target_pos.z - center.z / count;
+                heading = dx * dx + dz * dz > 1e-4f ? dmath::atan2(dx, dz) : 0;
+            }
+            if (roles) {
+                spdlog::debug("Formation order tick={} id={} kind={} layout='{}' units={} "
+                              "anchor=({:.1f},{:.1f}) heading={:.3f} supplied_heading={} pace={:.2f}",
+                              tick_count_, command.command_id, static_cast<int>(command.type),
+                              command.formation, slots.size(), command.target_pos.x,
+                              command.target_pos.z, heading, command.has_facing, pace);
             }
             for (const auto& slot : slots) {
                 UnitCommand cmd = command;
                 cmd.target_pos = slot.position;
-                cmd.formation.clear();
-                cmd.speed_cap = command.form_move ? pace : 0;
-                cmd.formed = command.form_move;
+                if (!roles) cmd.formation.clear();
+                else {
+                    const auto* u = static_cast<const Unit*>(entity_registry_.find(slot.unit_id));
+                    Vector3 anchor = u ? clamp_to_playable(command.target_pos, u->army())
+                                       : command.target_pos;
+                    if (u && no_rush_active()) anchor = clamp_to_no_rush(*u, anchor);
+                    cmd.target_pos.x += anchor.x - command.target_pos.x;
+                    cmd.target_pos.z += anchor.z - command.target_pos.z;
+                    if (u) {
+                        cmd.target_pos = clamp_to_playable(cmd.target_pos, u->army());
+                        if (no_rush_active()) cmd.target_pos = clamp_to_no_rush(*u, cmd.target_pos);
+                    }
+                    cmd.formation_center = anchor;
+                    cmd.slot_offset = {cmd.target_pos.x - anchor.x, 0, cmd.target_pos.z - anchor.z};
+                    // Kept as the player's own: a dragged heading is not turned later.
+                    cmd.has_facing = command.has_facing;
+                    cmd.facing = heading;
+                    if (u && spdlog::default_logger()->should_log(spdlog::level::debug)) {
+                        const auto member = formation_member(*u, u->position());
+                        spdlog::debug("Formation slot tick={} order={} army={} unit={} blueprint={} "
+                                      "role={} range={:.1f} goal=({:.1f},{:.1f})",
+                                      tick_count_, command.command_id, u->army(), slot.unit_id,
+                                      u->blueprint_id(), static_cast<int>(member.role),
+                                      member.weapon_range, cmd.target_pos.x, cmd.target_pos.z);
+                    }
+                }
+                cmd.speed_cap = command.form_move || roles ? pace : 0;
+                cmd.formed = command.form_move || roles;
                 out.emplace_back(slot.unit_id, std::move(cmd));
+            }
+            if (roles) {
+                // A selected aircraft or unformed unit keeps the stock
+                // order it would have accepted outside the surface layout.
+                for (const u32 id : unit_ids) {
+                    const auto slot = std::lower_bound(slots.begin(), slots.end(), id,
+                        [](const FormationSlot& position, u32 candidate) {
+                            return position.unit_id < candidate;
+                        });
+                    if (slot == slots.end() || slot->unit_id != id) {
+                        UnitCommand solo = command;
+                        solo.formation.clear();
+                        out.emplace_back(id, std::move(solo));
+                    }
+                }
             }
             return out;
         }
@@ -1482,7 +1585,8 @@ SimState::expand_group_command(const std::vector<u32>& unit_ids, const UnitComma
     // A FormAttack's formation is centred on its target, a unit or a point
     // (Moho's attack task sets the formation's coords there); each unit keeps
     // its slot as an offset from it, so the slots follow a target that moves.
-    if (command.form_attack && !command.formation.empty() && command.type == CommandType::Attack) {
+    if (command.form_attack && !command.formation.empty() && (!roles || role_formations_enabled_) &&
+        command.type == CommandType::Attack) {
         const auto slots = plan_formation(
             L_, entity_registry_, terrain_.get(), unit_ids, command.formation, command.target_pos,
             command.has_facing ? std::optional<f32>(command.facing) : std::nullopt);
@@ -1521,12 +1625,19 @@ void SimState::set_game_setup(GameSetup setup) {
     // UI permission, queued callbacks and the serialized sim use one state.
     // The latest explicit option wins; missing options revoke old permission.
     set_cheats_enabled(false);
+    standoff_enabled_ = false;
+    role_formations_enabled_ = false;
+    combat_reactions_enabled_ = false;
+    patrol_work_enabled_ = false;
     for (const auto& [key, value] : setup.options.values) {
-        if (key == "CheatsEnabled") {
-            set_cheats_enabled(
-                (value.type == GameOptionValue::Type::Boolean && value.bool_value) ||
-                (value.type == GameOptionValue::Type::String && value.string_value == "true"));
-        }
+        const bool enabled = (value.type == GameOptionValue::Type::Boolean && value.bool_value) ||
+                             (value.type == GameOptionValue::Type::String &&
+                              value.string_value == "true");
+        if (key == "CheatsEnabled") set_cheats_enabled(enabled);
+        if (key == "OpenSupComStandoff") standoff_enabled_ = enabled;
+        if (key == "OpenSupComRoleFormations") role_formations_enabled_ = enabled;
+        if (key == "OpenSupComCombatReactions") combat_reactions_enabled_ = enabled;
+        if (key == "OpenSupComPatrolWork") patrol_work_enabled_ = enabled;
     }
     recorded_replay_.setup = std::move(setup);
     recorded_replay_.has_setup = true;
@@ -1803,6 +1914,10 @@ void SimState::dispatch_due_commands() {
             if (!e || e->destroyed() || !e->is_unit()) continue;
             auto* unit = static_cast<Unit*>(e);
             if (sc.command.type == CommandType::Stop && sc.clear_existing) {
+                if (combat_reactions_enabled_ && sc.source != kEngineSource &&
+                    army_has_command_source(unit->army(), sc.source)) {
+                    unit->observe_player_order(base, tick_count_, true);
+                }
                 stop_unit(*unit);
                 continue;
             }
@@ -1828,6 +1943,10 @@ void SimState::dispatch_due_commands() {
                 if (unit->destroyed()) {
                     continue;
                 }
+            }
+            if (combat_reactions_enabled_ && sc.source != kEngineSource &&
+                army_has_command_source(unit->army(), sc.source)) {
+                unit->observe_player_order(base, tick_count_, sc.clear_existing);
             }
             unit->push_command(cmd, false);
         }
@@ -1930,7 +2049,9 @@ void SimState::advance_tick() {
         pathfinder_->reset_request_count();
     }
 
+    update_formation_threats();
     tick_armies();
+    update_formation_marches();
     tick_unit_orders();
     {
         PROFILE_ZONE("Sim::threads");
@@ -2397,6 +2518,17 @@ void SimState::tick_unit_orders() {
 
 void SimState::update_entities() {
     PROFILE_ZONE("Sim::entities");
+    if (standoff_enabled_) {
+        standoff_defense_reach_ = 0;
+        entity_registry_.for_each_unit([&](const Entity& entity) {
+            const auto& unit = static_cast<const Unit&>(entity);
+            if (unit.is_mobile() || unit.destroyed() || unit.is_dying()) return;
+            for (const auto& weapon : unit.weapons()) {
+                if (weapon->is_standoff_weapon())
+                    standoff_defense_reach_ = std::max(standoff_defense_reach_, weapon->max_range);
+            }
+        });
+    }
     SimContext ctx = sim_context();
 
     stepping_events_.clear();
@@ -2519,6 +2651,7 @@ void SimState::separate_ground_units() {
                     if (j <= i) continue; // each pair once
                     const Body& b = bodies[j];
                     if (a.sub != b.sub || (a.fixed && b.fixed)) continue;
+                    if (avoids_unit_contact(*a.unit) || avoids_unit_contact(*b.unit)) continue;
                     const f32 ox = a.x - b.x, oz = a.z - b.z;
                     const f32 reach_ab = a.r + b.r;
                     const f32 d2 = ox * ox + oz * oz;
@@ -3667,6 +3800,7 @@ bool SimState::give_unit(Unit& unit, i32 army) {
         }
         lua_settop(L_, top);
     }
+    unit.clear_combat_tactics();
     unit.set_army(army);
     return true;
 }

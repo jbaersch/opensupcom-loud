@@ -4,6 +4,8 @@
 #include "sim/entity.hpp" // Vector3
 #include "sim/path_navigator.hpp"
 
+#include <algorithm>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -31,7 +33,14 @@ public:
     /// Set goal with straight-line movement (legacy/fallback).
     void set_goal(const Vector3& pos);
 
+    /// Follow a direct waypoint issued by the shared formation route.
+    void set_formation_goal(const Vector3& pos);
+    bool following_formation_waypoint() const { return formation_waypoint_; }
+
     void abort_move();
+    /// Stop where it stands and end the move as reached, as the path
+    /// navigator's Idle does: its goal is held by a body that will not move.
+    void settle();
 
     /// The grid changed: a remembered failure no longer describes this
     /// world. Keep active routes and the ordinary unchanged-grid retry cap.
@@ -41,6 +50,9 @@ public:
     /// The waypoint it drives at now, while it has one.
     const Vector3* waypoint() const {
         return waypoint_index_ < waypoints_.size() ? &waypoints_[waypoint_index_] : nullptr;
+    }
+    std::span<const Vector3> remaining_waypoints() const {
+        return std::span(waypoints_).subspan(std::min(waypoint_index_, waypoints_.size()));
     }
     Status status() const { return status_; }
     /// True only while following a path. False while waiting for one, so the
@@ -114,6 +126,7 @@ public:
     /// Step aside to overtake: drive to `point` first, then on (Moho's PT_2
     /// path).
     void sidestep(const Vector3& point);
+    void sidestep(std::span<const Vector3> points);
     bool sidestepping() const { return sidestep_ && waypoint_index_ <= sidestep_index_; }
     /// Stop for unit `for_id` crossing or coming head-on (Moho's mode 4
     /// path): brake at twice its brake, then wait `ticks` once still.
@@ -169,6 +182,7 @@ private:
     Vector3 goal_;
     Status status_ = Status::Idle;
     bool ended_ = false;
+    bool formation_waypoint_ = false;
     bool speed_through_goal_ = false;
     Vector3 air_hold_{};
     bool air_hold_set_ = false;

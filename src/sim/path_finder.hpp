@@ -23,6 +23,9 @@ namespace osc::sim::path {
 /// Moho's EAiPathSearchType.
 enum class SearchType : u8 { None = 0, Initial = 1, Repath = 2, Leader = 3 };
 
+/// The stock path expansion limit, based on the larger map dimension.
+i32 default_pathcap(u32 extent);
+
 /// Moho's SNavGoal: a cell of `outer` that is not in `inner` (an empty
 /// inner rect: any cell of `outer`).
 struct NavGoal {

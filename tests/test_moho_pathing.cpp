@@ -4,6 +4,7 @@
 // each target and refused ground it won't fit.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "blueprints/blueprint_store.hpp"
 #include "blueprints/footprint.hpp"
@@ -11,8 +12,10 @@
 #include "lua/moho_bindings.hpp"
 #include "lua/sim_bindings.hpp"
 #include "map/heightmap.hpp"
+#include "map/pathfinding_grid.hpp"
 #include "map/terrain.hpp"
 #include "sim/army_brain.hpp"
+#include "sim/manipulator.hpp"
 #include "sim/occupancy.hpp"
 #include "sim/path_navigator.hpp"
 #include "sim/path_tables.hpp"
@@ -21,12 +24,14 @@
 #include "sim/sim_state.hpp"
 #include "sim/unit.hpp"
 #include "sim/unit_command.hpp"
+#include "sim/weapon.hpp"
 
 extern "C" {
 #include <lua.h>
 }
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -149,6 +154,64 @@ struct World {
 };
 
 } // namespace
+
+TEST_CASE("Standoff keeps a Moho route alive while it brakes and waits", "[standoff]") {
+    World world(true);
+    auto& sim = world.sim;
+    sim.add_army("ARMY_2", "ARMY_2");
+    sim.build_intel_grids();
+    sim.set_fog_of_war("none");
+    sim.set_victory_condition("sandbox");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComStandoff", true);
+    sim.set_game_setup(std::move(setup));
+
+    auto* unit = world.make("tank", 10.5f, 22.5f);
+    unit->set_guard_scan_radius(5);
+    unit->set_max_health(100000);
+    unit->set_health(100000);
+    auto gun = std::make_unique<osc::sim::Weapon>();
+    gun->max_range = 5;
+    gun->damage = 1;
+    unit->add_weapon(std::move(gun));
+
+    auto defense = std::make_unique<Unit>();
+    defense->set_army(1);
+    defense->set_immobile(true);
+    defense->set_position({61.5f, 10, 22.5f});
+    defense->set_max_health(100);
+    defense->set_health(100);
+    auto defense_gun = std::make_unique<osc::sim::Weapon>();
+    defense_gun->max_range = 20;
+    defense_gun->damage = 1;
+    defense->add_weapon(std::move(defense_gun));
+    const auto defense_id = sim.entity_registry().register_entity(std::move(defense));
+
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::AggressiveMove;
+    order.target_pos = {96.5f, 10, 22.5f};
+    order.command_id = 73;
+    unit->push_command(order, true);
+
+    f32 farthest = unit->position().x;
+    int held = 0;
+    for (int tick = 0; tick < 320; ++tick) {
+        sim.tick();
+        farthest = std::max(farthest, unit->position().x);
+        held += unit->deliberately_holding_route() ? 1 : 0;
+    }
+    CHECK(farthest > 37);
+    CHECK(farthest < 41.5f);
+    CHECK(held > 30);
+    REQUIRE_FALSE(unit->command_queue().empty());
+    CHECK(unit->command_queue().front().command_id == order.command_id);
+
+    sim.entity_registry().unregister_entity(defense_id);
+    for (int tick = 0; tick < 390 && !unit->command_queue().empty(); ++tick) sim.tick();
+    CHECK(unit->position().x > 93);
+}
 
 TEST_CASE("With Moho pathing a tank's move asks its army, follows the cells and stops in its "
           "goal cell",
@@ -574,6 +637,619 @@ TEST_CASE("With Moho pathing a formation of nine goes through the gap to its slo
     }
 }
 
+TEST_CASE("Role formation keeps a common route with mixed speeds and resumes after a save",
+          "[role-formations][formation]") {
+    const auto scene = [](World& world) {
+        osc::sim::GameSetup setup;
+        setup.scenario = "/maps/test/test_scenario.lua";
+        setup.options.set_bool("OpenSupComRoleFormations", true);
+        world.sim.set_game_setup(std::move(setup));
+        world.sim.set_victory_condition("sandbox");
+        auto* fast = world.make("tank", 24.5f, 53.5f);
+        auto* slow = world.make("bigtank", 24.5f, 58.5f);
+        fast->set_max_speed(8);
+        slow->set_max_speed(2);
+        return std::array<Unit*, 2>{fast, slow};
+    };
+    World a(true);
+    const auto members = scene(a);
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.formation = osc::sim::kRoleLine;
+    order.target_pos = {95.5f, 10, 56.5f};
+    order.has_facing = true;
+    order.facing = 0;
+    a.sim.route_command({members[0]->entity_id(), members[1]->entity_id()}, order, true);
+    REQUIRE_FALSE(members[0]->command_queue().empty());
+    std::array<osc::sim::Vector3, 2> slots{members[0]->command_queue().front().target_pos,
+                                         members[1]->command_queue().front().target_pos};
+    a.sim.set_recording(true);
+    for (int tick = 0; tick < 60; ++tick) a.sim.tick();
+    CHECK(members[0]->position().x > 25);
+    CHECK(std::abs(members[0]->position().x - members[1]->position().x) < 8);
+    auto save = osc::sim::save_game(a.sim, "role formation");
+    REQUIRE_FALSE(save.snapshot.empty());
+    World b(true);
+    scene(b);
+    const auto error = osc::sim::load_snapshot(b.sim, save.snapshot);
+    INFO(error);
+    REQUIRE(error.empty());
+    for (int tick = 0; tick < 850 && !members[0]->command_queue().empty(); ++tick) {
+        a.sim.tick();
+        b.sim.tick();
+        REQUIRE(a.sim.compute_sync_checksum() == b.sim.compute_sync_checksum());
+    }
+    for (size_t i = 0; i < members.size(); ++i) {
+        const auto* member = members[i];
+        CHECK(member->command_queue().empty());
+        CHECK(member->position().x > 92);
+        CHECK(std::abs(member->position().x - slots[i].x) < 1.6f);
+        CHECK(std::abs(member->position().z - slots[i].z) < 1.6f);
+    }
+}
+
+TEST_CASE("Direct formation waypoints use the same footprint clearance as their route",
+          "[role-formations][formation]") {
+    const bool marked_after_dispatch = GENERATE(false, true);
+    CAPTURE(marked_after_dispatch);
+    World world(false);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    auto* first = world.make("tank", 24.5f, 53.5f);
+    auto* second = world.make("tank", 24.5f, 58.5f);
+    auto* grid = sim.pathfinding_grid();
+    const auto mark_coarse_obstacle = [&] { grid->mark_obstacle(43, 56, 2, 16); };
+    if (!marked_after_dispatch) mark_coarse_obstacle();
+
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.formation = osc::sim::kRoleLine;
+    order.target_pos = {70.5f, 10, 56.5f};
+    sim.route_command({first->entity_id(), second->entity_id()}, order, true);
+    bool crossed_coarse_cell = false;
+    bool fitted = true;
+    for (int tick = 0; tick < 500 && (!first->command_queue().empty() ||
+                                      !second->command_queue().empty()); ++tick) {
+        if (marked_after_dispatch && tick == 12) mark_coarse_obstacle();
+        sim.tick();
+        for (const auto* member : {first, second}) {
+            const auto at = member->position();
+            u32 x = 0, z = 0;
+            grid->world_to_grid(at.x, at.z, x, z);
+            crossed_coarse_cell |= grid->get(x, z) == osc::map::CellPassability::Obstacle;
+            fitted &= sim.footprint_fits_at(member->footprint(), at.x, at.z) != 0;
+        }
+    }
+    CHECK(crossed_coarse_cell);
+    CHECK(fitted);
+    CHECK(first->command_queue().empty());
+    CHECK(second->command_queue().empty());
+    CHECK(first->position().x > 68);
+    CHECK(second->position().x > 68);
+}
+
+TEST_CASE("A friendly idle unit makes room with a move while the role formation avoids contact",
+          "[role-formations][formation]") {
+    const bool moho = GENERATE(false, true);
+    CAPTURE(moho);
+    World world(moho);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    auto* first = world.make("tank", 23.5f, 48.5f);
+    auto* second = world.make("tank", 23.5f, 51.5f);
+    auto* idle = world.make("tank", 39.5f, 48.5f);
+    for (auto* unit : {first, second, idle}) {
+        unit->set_collision_shape({.type = osc::sim::CollisionShapeType::SPHERE, .sx = 0.8f});
+    }
+    idle->set_max_speed(8);
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {80.5f, 10, 50};
+    order.formation = osc::sim::kRoleLine;
+    sim.route_command({first->entity_id(), second->entity_id()}, order, true);
+    REQUIRE_FALSE(first->command_queue().empty());
+    const auto id = first->command_queue().front().command_id;
+    bool yielded = false;
+    bool penetrated = false;
+    for (int tick = 0; tick < 500 && !first->command_queue().empty(); ++tick) {
+        sim.tick();
+        yielded |= idle->formation_yield_for() != 0;
+        CHECK(idle->command_queue().empty());
+        CHECK_FALSE(idle->jostled());
+        for (auto* mover : {first, second}) {
+            if (!mover->command_queue().empty())
+                CHECK(mover->command_queue().front().command_id == id);
+            const f32 dx = mover->position().x - idle->position().x;
+            const f32 dz = mover->position().z - idle->position().z;
+            penetrated |= dx * dx + dz * dz < 1.59f * 1.59f;
+        }
+    }
+    CHECK(yielded);
+    CHECK_FALSE(penetrated);
+    CHECK(first->command_queue().empty());
+    CHECK(first->position().x > 77);
+    CHECK(second->position().x > 77);
+}
+
+TEST_CASE("A role line marches on while one member is held in place",
+          "[role-formations][formation]") {
+    const bool moho = GENERATE(false, true);
+    CAPTURE(moho);
+    World world(moho);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    auto* first = world.make("tank", 23.5f, 48.5f);
+    auto* second = world.make("tank", 23.5f, 51.5f);
+    auto* held = world.make("tank", 23.5f, 45.5f);
+    const auto start = held->position();
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {80.5f, 10, 50};
+    order.formation = osc::sim::kRoleLine;
+    sim.route_command({first->entity_id(), second->entity_id(), held->entity_id()}, order, true);
+    for (int tick = 0; tick < 1500 && first->position().x < 77; ++tick) {
+        sim.tick();
+        held->set_position(start); // boxed in by its neighbours
+    }
+    // The held member does not hold the others at the start line for good.
+    CHECK(first->position().x > 77);
+    CHECK(second->position().x > 77);
+    CHECK(held->position().x < 30);
+}
+
+TEST_CASE("A role line passes a narrow gap at the slowest member's pace",
+          "[role-formations][formation]") {
+    const bool moho = GENERATE(false, true);
+    const auto obstruction = GENERATE(std::string("clear"), std::string("wreck"), std::string("unit"));
+    CAPTURE(moho, obstruction);
+    World world(moho);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    wall_with_gap(world, 70, 75);
+    auto* fast = world.make("tank", 24.5f, 69.5f);
+    auto* slow = world.make("bigtank", 24.5f, 75.5f);
+    fast->set_max_speed(8);
+    slow->set_max_speed(2);
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {95.5f, 10, 72.5f};
+    order.formation = osc::sim::kRoleLine;
+    sim.route_command({fast->entity_id(), slow->entity_id()}, order, true);
+    REQUIRE_FALSE(fast->command_queue().empty());
+    REQUIRE_FALSE(slow->command_queue().empty());
+    Unit* fixed = nullptr;
+    const auto blocked = slow->command_queue().front().target_pos;
+    if (obstruction == "wreck") {
+        const auto rect = osc::sim::footprint_rect(slow->footprint(), blocked.x, blocked.z);
+        osc::sim::GroundOccupant wreck;
+        wreck.caps = oc::kLand;
+        wreck.rects = {{rect.x1 - 1, rect.z1 - 1, rect.x1, rect.z1}};
+        sim.occupy_ground(9998, wreck);
+    } else if (obstruction == "unit") {
+        fixed = world.make("tank", blocked.x, blocked.z);
+        fixed->set_immobile(true);
+        fixed->set_collision_shape({.type = osc::sim::CollisionShapeType::SPHERE, .sx = 0.8f});
+        slow->set_collision_shape({.type = osc::sim::CollisionShapeType::SPHERE, .sx = 0.8f});
+    }
+    f32 lead = 0;
+    bool fitted = true;
+    for (int tick = 0; tick < 900 &&
+         (!fast->command_queue().empty() || !slow->command_queue().empty()); ++tick) {
+        sim.tick();
+        lead = std::max(lead, std::abs(fast->position().x - slow->position().x));
+        for (auto* member : {fast, slow}) {
+            fitted &= sim.footprint_fits_at(member->footprint(), member->position().x,
+                                          member->position().z) != 0;
+        }
+    }
+    CHECK(fitted);
+    const auto a = fast->position();
+    const auto b = slow->position();
+    CAPTURE(a.x, a.z, b.x, b.z, fast->navigator().goal().x, fast->navigator().goal().z,
+            slow->navigator().goal().x, slow->navigator().goal().z);
+    CHECK(lead < 12);
+    CHECK(fast->command_queue().empty());
+    CHECK(slow->command_queue().empty());
+    CHECK(std::max(a.x, b.x) > 92);
+    CHECK(std::min(a.x, b.x) > (obstruction == "clear" ? 92 : 89));
+    if (fixed) {
+        CHECK(fixed->position().x == blocked.x);
+        CHECK(fixed->position().z == blocked.z);
+    }
+}
+
+TEST_CASE("A solo player's move walks around a fixed ally instead of pushing it",
+          "[role-formations][formation]") {
+    const bool moho = GENERATE(false, true);
+    const bool detour_obstructed = GENERATE(false, true);
+    CAPTURE(moho, detour_obstructed);
+    World world(moho);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    auto* mover = world.make("tank", 25.5f, 30.5f);
+    auto* fixed = world.make("tank", 42.5f, 30.5f);
+    fixed->set_immobile(true);
+    for (auto* unit : {mover, fixed}) {
+        unit->set_collision_shape({.type = osc::sim::CollisionShapeType::SPHERE, .sx = 0.8f});
+    }
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {75.5f, 10, 30.5f};
+    sim.set_human_input_active(true);
+    sim.route_player_command({mover->entity_id()}, order, true);
+    sim.set_human_input_active(false);
+    sim.tick();
+    REQUIRE_FALSE(mover->command_queue().empty());
+    bool touched = false;
+    bool pushed = false;
+    f32 detour = 0;
+    Unit* later = nullptr;
+    for (int tick = 0; tick < 600 && !mover->command_queue().empty(); ++tick) {
+        sim.tick();
+        if (detour_obstructed && !later && mover->navigator().sidestepping()) {
+            const auto* at = mover->navigator().waypoint();
+            REQUIRE(at);
+            later = world.make("tank", at->x, at->z);
+            later->set_immobile(true);
+            later->set_collision_shape({.type = osc::sim::CollisionShapeType::SPHERE, .sx = 0.8f});
+        }
+        const f32 dx = mover->position().x - fixed->position().x;
+        const f32 dz = mover->position().z - fixed->position().z;
+        touched |= dx * dx + dz * dz < 1.59f * 1.59f;
+        if (later) {
+            const f32 lx = mover->position().x - later->position().x;
+            const f32 lz = mover->position().z - later->position().z;
+            touched |= lx * lx + lz * lz < 1.59f * 1.59f;
+        }
+        pushed |= mover->jostled() || fixed->jostled();
+        detour = std::max(detour, std::abs(dz));
+    }
+    CHECK_FALSE(touched);
+    CHECK_FALSE(pushed);
+    CHECK((later != nullptr) == detour_obstructed);
+    CHECK(detour >= 1.5f);
+    CHECK(fixed->position().x == 42.5f);
+    CHECK(fixed->position().z == 30.5f);
+    const auto position = mover->position();
+    const auto& nav = mover->navigator();
+    const auto* waypoint = nav.waypoint();
+    CAPTURE(position.x, position.z, nav.goal().x, nav.goal().z, waypoint != nullptr,
+            waypoint ? waypoint->x : 0, waypoint ? waypoint->z : 0, nav.sidestepping(),
+            nav.holding(), static_cast<int>(nav.status()));
+    CHECK(mover->command_queue().empty());
+    CHECK(mover->position().x > 74);
+}
+
+TEST_CASE("A solo player's move ends beside a fixed ally that holds its destination",
+          "[role-formations][formation]") {
+    const bool moho = GENERATE(false, true);
+    CAPTURE(moho);
+    World world(moho);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    auto* mover = world.make("tank", 25.5f, 30.5f);
+    auto* fixed = world.make("tank", 60.5f, 30.5f);
+    fixed->set_immobile(true);
+    for (auto* unit : {mover, fixed}) {
+        unit->set_collision_shape({.type = osc::sim::CollisionShapeType::SPHERE, .sx = 0.8f});
+    }
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {60.5f, 10, 30.5f};
+    sim.set_human_input_active(true);
+    sim.route_player_command({mover->entity_id()}, order, true);
+    sim.set_human_input_active(false);
+    sim.tick();
+    REQUIRE_FALSE(mover->command_queue().empty());
+    bool touched = false;
+    for (int tick = 0; tick < 900 && !mover->command_queue().empty(); ++tick) {
+        sim.tick();
+        const f32 dx = mover->position().x - fixed->position().x;
+        const f32 dz = mover->position().z - fixed->position().z;
+        touched |= dx * dx + dz * dz < 1.59f * 1.59f;
+    }
+    CHECK_FALSE(touched);
+    CHECK(mover->command_queue().empty());
+    CHECK_FALSE(mover->navigator().busy());
+    CHECK(mover->position().x > 56);
+    CHECK(fixed->position().x == 60.5f);
+}
+
+TEST_CASE("A player move without a named layout follows the chosen layout's assigned slots",
+          "[role-formations][formation]") {
+    const std::string chosen = GENERATE(std::string(osc::sim::kRoleLine),
+                                        std::string(osc::sim::kRoleBox),
+                                        std::string(osc::sim::kRoleColumn));
+    const bool moho = GENERATE(false, true);
+    CAPTURE(chosen, moho);
+    World world(moho);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    auto* first = world.make("tank", 25.5f, 30.5f);
+    auto* second = world.make("tank", 25.5f, 34.5f);
+    sim.set_player_formation(chosen);
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {75.5f, 10, 32.5f};
+    sim.set_human_input_active(true);
+    sim.route_player_command({first->entity_id(), second->entity_id()}, order, true);
+    sim.set_human_input_active(false);
+    sim.tick();
+    for (const auto* member : {first, second}) {
+        REQUIRE_FALSE(member->command_queue().empty());
+        const auto& assigned = member->command_queue().front();
+        CHECK(assigned.formation == chosen);
+        CHECK(assigned.formed);
+        CHECK(assigned.speed_cap == 4.0f);
+        const auto* drive = sim.formation_drive(member->entity_id());
+        REQUIRE(drive);
+        CHECK(drive->target.x == assigned.target_pos.x);
+        CHECK(drive->target.z == assigned.target_pos.z);
+        CHECK(member->navigator().goal().x == assigned.target_pos.x);
+        CHECK(member->navigator().goal().z == assigned.target_pos.z);
+    }
+    const auto first_slot = first->command_queue().front().target_pos;
+    const auto second_slot = second->command_queue().front().target_pos;
+    CHECK((first_slot.x != second_slot.x || first_slot.z != second_slot.z));
+    for (int tick = 0; tick < 500 &&
+         (!first->command_queue().empty() || !second->command_queue().empty()); ++tick) {
+        sim.tick();
+    }
+    CHECK(first->command_queue().empty());
+    CHECK(second->command_queue().empty());
+    CHECK(std::hypot(first->position().x - first_slot.x, first->position().z - first_slot.z) < 1.5f);
+    CHECK(std::hypot(second->position().x - second_slot.x, second->position().z - second_slot.z) < 1.5f);
+}
+
+TEST_CASE("A blocked player formation slot releases the other member's queued move",
+          "[role-formations][formation]") {
+    const bool moho = GENERATE(false, true);
+    CAPTURE(moho);
+    World world(moho);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    auto* blocked = world.make("tank", 25.5f, 30.5f);
+    auto* clear = world.make("tank", 25.5f, 34.5f);
+    const std::vector<u32> ids{blocked->entity_id(), clear->entity_id()};
+
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.formation = osc::sim::kRoleLine;
+    order.target_pos = {75.5f, 10, 32.5f};
+    sim.set_human_input_active(true);
+    sim.route_player_command(ids, order, true);
+    sim.set_human_input_active(false);
+    sim.tick();
+    REQUIRE_FALSE(blocked->command_queue().empty());
+    REQUIRE_FALSE(clear->command_queue().empty());
+    const auto slot = blocked->command_queue().front().target_pos;
+    const auto clear_slot = clear->command_queue().front().target_pos;
+    const auto rect = osc::sim::footprint_rect(blocked->footprint(), slot.x, slot.z);
+    osc::sim::GroundOccupant wreck;
+    wreck.caps = oc::kLand;
+    wreck.rects = {{rect.x0 - 1, rect.z0 - 1, rect.x1 + 1, rect.z1 + 1}};
+    sim.occupy_ground(9998, wreck);
+    sim.pathfinding_grid()->mark_obstacle(slot.x, slot.z, 3, 3);
+
+    osc::sim::UnitCommand follow_up;
+    follow_up.type = osc::sim::CommandType::Move;
+    follow_up.target_pos = {95.5f, 10, 34.5f};
+    sim.set_human_input_active(true);
+    sim.route_player_command({clear->entity_id()}, follow_up, false, true);
+    sim.set_human_input_active(false);
+    bool visited_slot = false;
+    for (int tick = 0; tick < 700 &&
+         (!blocked->command_queue().empty() || !clear->command_queue().empty()); ++tick) {
+        sim.tick();
+        visited_slot |= std::hypot(clear->position().x - clear_slot.x,
+                                   clear->position().z - clear_slot.z) < 1.5f;
+    }
+    CHECK(visited_slot);
+    CHECK(blocked->command_queue().empty());
+    CHECK(clear->command_queue().empty());
+    CHECK(clear->position().x > 94);
+    CHECK(std::hypot(blocked->position().x - slot.x, blocked->position().z - slot.z) > 0.6f);
+}
+
+TEST_CASE("A role line puts the toughest direct-fire units in front of lighter ones",
+          "[role-formations][formation]") {
+    const bool similar = GENERATE(false, true);
+    CAPTURE(similar);
+    World world(false);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    auto* light_a = world.make("tank", 25.5f, 30.5f);
+    auto* heavy = world.make("tank", 25.5f, 34.5f);
+    auto* light_b = world.make("tank", 25.5f, 38.5f);
+    light_a->set_max_health(similar ? 3500 : 500);
+    light_b->set_max_health(similar ? 3500 : 500);
+    heavy->set_max_health(4000);
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {75.5f, 10, 34.5f};
+    order.formation = osc::sim::kRoleLine;
+    sim.route_command({light_a->entity_id(), heavy->entity_id(), light_b->entity_id()}, order,
+                      true);
+    for (const auto* unit : {light_a, heavy, light_b}) REQUIRE_FALSE(unit->command_queue().empty());
+    const f32 front = heavy->command_queue().front().target_pos.x;
+    for (const auto* unit : {light_a, light_b}) {
+        const f32 x = unit->command_queue().front().target_pos.x;
+        if (similar) CHECK(x == front);
+        else CHECK(x < front);
+    }
+}
+
+TEST_CASE("A role line ends facing a visible armed enemy unless a heading was dragged",
+          "[role-formations][formation]") {
+    const bool enemy = GENERATE(false, true);
+    const bool dragged = GENERATE(false, true);
+    CAPTURE(enemy, dragged);
+    World world(false);
+    auto& sim = world.sim;
+    sim.add_army("ARMY_2", "ARMY_2");
+    sim.build_intel_grids();
+    sim.set_fog_of_war("none");
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    std::vector<Unit*> group{world.make("tank", 25.5f, 30.5f), world.make("tank", 25.5f, 34.5f)};
+    for (auto* unit : group) {
+        unit->set_max_health(100000);
+        unit->set_health(100000);
+        auto gun = std::make_unique<osc::sim::Weapon>();
+        gun->max_range = 30;
+        gun->damage = 1;
+        unit->add_weapon(std::move(gun));
+    }
+    if (enemy) {
+        auto foe = std::make_unique<Unit>();
+        foe->set_army(1);
+        foe->set_immobile(true);
+        foe->set_position({75.5f, 10, 55.5f});
+        foe->set_max_health(100000);
+        foe->set_health(100000);
+        auto gun = std::make_unique<osc::sim::Weapon>();
+        gun->max_range = 30;
+        gun->damage = 1;
+        foe->add_weapon(std::move(gun));
+        sim.entity_registry().register_entity(std::move(foe));
+    }
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.target_pos = {75.5f, 10, 32.5f};
+    order.formation = osc::sim::kRoleLine;
+    if (dragged) {
+        order.has_facing = true;
+        order.facing = 1.5707963f; // east, the way it marches
+    }
+    sim.route_command({group[0]->entity_id(), group[1]->entity_id()}, order, true);
+    for (int tick = 0; tick < 900 && (!group[0]->command_queue().empty() ||
+                                      !group[1]->command_queue().empty()); ++tick) {
+        sim.tick();
+    }
+    const f32 dx = std::abs(group[0]->position().x - group[1]->position().x);
+    const f32 dz = std::abs(group[0]->position().z - group[1]->position().z);
+    CAPTURE(dx, dz);
+    CHECK(group[0]->command_queue().empty());
+    CHECK(group[1]->command_queue().empty());
+    // Marching east, the line stands north to south; facing the enemy to the south, east to west.
+    if (enemy && !dragged) CHECK(dx > dz);
+    else CHECK(dz > dx);
+}
+
+TEST_CASE("A factory holds its next order until the unit it built has left its skirt",
+          "[factory][rolloff]") {
+    const bool moho = GENERATE(false, true);
+    CAPTURE(moho);
+    World world(moho);
+    auto& sim = world.sim;
+    sim.set_victory_condition("sandbox");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    auto* factory = world.make("tank", 40.5f, 40.5f);
+    factory->set_immobile(true);
+    factory->set_skirt(8, 8, -3.5f, -3.5f); // x and z 36.5 to 44.5
+    auto* built = world.make("tank", 41.5f, 41.5f);
+    built->set_creator_id(factory->entity_id());
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::BuildFactory;
+    order.command_id = 77;
+    order.rolloff_wait = 1;
+    factory->push_command(order, true);
+    REQUIRE_FALSE(factory->command_queue().empty());
+    const auto start = built->position();
+    int held = 0;
+    for (int tick = 0; tick < 900 && !factory->command_queue().empty(); ++tick) {
+        sim.tick();
+        if (!factory->command_queue().empty()) ++held;
+    }
+    // Held for more than the one tick the roll-off wait lasts, until the unit moved out.
+    CHECK(held >= 3);
+    CHECK(held < 300);
+    CHECK(factory->command_queue().empty());
+    const auto at = built->position();
+    CHECK((at.x != start.x || at.z != start.z));
+}
+
+TEST_CASE("Formation sweeps keep the fractional path that enters a blocked cell",
+          "[role-formations][formation]") {
+    World world(false);
+    const auto* tank = world.make("tank", 10.1f, 20.98f);
+    osc::sim::GroundOccupant post;
+    post.caps = oc::kLand;
+    post.rects = {{10, 21, 11, 22}};
+    world.sim.occupy_ground(9998, post);
+    CHECK_FALSE(osc::sim::formation_segment_clear(world.sim, *tank, tank->position(),
+                                                  {20.1f, 10, 21.98f}));
+}
+
+TEST_CASE("An AI mover can pass an idle player unit without pushing it", "[formation]") {
+    World world(false);
+    auto& sim = world.sim;
+    sim.add_army("ARMY_2", "ARMY_2");
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    auto* ai = world.make("tank", 25.5f, 30.5f);
+    auto* player = world.make("tank", 42.5f, 30.5f);
+    ai->set_army(1);
+    for (auto* unit : {ai, player}) {
+        unit->set_collision_shape({.type = osc::sim::CollisionShapeType::SPHERE, .sx = 0.8f});
+    }
+    World::move(*ai, 75.5f, 30.5f);
+    bool touched = false;
+    for (int tick = 0; tick < 500 && !ai->command_queue().empty(); ++tick) {
+        sim.tick();
+        const f32 dx = ai->position().x - player->position().x;
+        const f32 dz = ai->position().z - player->position().z;
+        touched |= dx * dx + dz * dz < 1.59f * 1.59f;
+    }
+    CHECK_FALSE(touched);
+    CHECK(player->position().x == 42.5f);
+    CHECK(player->position().z == 30.5f);
+    CHECK(ai->command_queue().empty());
+    CHECK(ai->position().x > 74);
+}
+
 namespace {
 
 void queue_move(Unit& u, f32 x, f32 z) {
@@ -669,4 +1345,37 @@ TEST_CASE("With Moho pathing a unit walled in where it stands gives its move up 
     CHECK(tank.navigator().moho_path().state() == osc::sim::path::PathNavigator::State::Failed);
     CHECK(step_of(w, tank) == 0.0f);
     CHECK(tank.command_queue().empty());
+}
+
+TEST_CASE("A group stacked on one point leaves it on a role formation move",
+          "[role-formations][formation]") {
+    World w(true);
+    osc::sim::GameSetup setup;
+    setup.scenario = "/maps/test/test_scenario.lua";
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    w.sim.set_game_setup(std::move(setup));
+    w.sim.set_victory_condition("sandbox");
+    std::vector<Unit*> members;
+    std::vector<osc::u32> ids;
+    for (int i = 0; i < 6; ++i) {
+        members.push_back(w.make("tank", 40.5f, 40.5f));
+        ids.push_back(members.back()->entity_id());
+    }
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.formation = osc::sim::kRoleLine;
+    order.target_pos = {95.5f, 10, 56.5f};
+    order.has_facing = true;
+    order.facing = 0;
+    w.sim.route_command(ids, order, true);
+    for (int tick = 0; tick < 1500; ++tick) {
+        w.sim.tick();
+        bool done = true;
+        for (const auto* member : members) done &= member->command_queue().empty();
+        if (done) break;
+    }
+    for (const auto* member : members) {
+        CHECK(member->command_queue().empty());
+        CHECK(member->position().x > 88);
+    }
 }

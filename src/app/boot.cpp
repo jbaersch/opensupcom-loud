@@ -111,6 +111,13 @@ std::optional<int> App::boot_engine() {
     g_moho_pathing = parse_flag(argc, argv, "--moho-pathing");
     if (g_moho_pathing) spdlog::info("Moho pathing on (--moho-pathing)");
     g_moho_random = parse_flag(argc, argv, "--moho-random");
+    g_local_tactics = {
+        .standoff = parse_flag(argc, argv, "--standoff"),
+        .reactions = parse_flag(argc, argv, "--combat-reactions"),
+        .formations = parse_flag(argc, argv, "--role-formations"),
+        .loud_ai_staging = parse_flag(argc, argv, "--loud-ai-staging"),
+        .patrol_work = parse_flag(argc, argv, "--patrol-work"),
+    };
     sound.set_sim_clocked(opt.headless);
     return std::nullopt;
 }
@@ -128,6 +135,7 @@ std::optional<int> App::boot_game() {
         game_setup.seed = new_game_seed(opt.seed_arg, opt.reproducible_run);
         game_setup.moho_random = g_moho_random;
         game_setup.moho_pathing = g_moho_pathing;
+        apply_local_tactics(game_setup);
         if (opt.ai_skirmish) {
             // Every army the AI's (--ai-armies of them); listed once they exist.
             game_setup.army_count = static_cast<int>(opt.ai_army_count);

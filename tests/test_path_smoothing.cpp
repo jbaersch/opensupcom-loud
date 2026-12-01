@@ -64,3 +64,15 @@ TEST_CASE("A smoothed movement segment never crosses an obstacle between raster 
         }
     }
 }
+
+TEST_CASE("A route passes the metre between buildings set two metres apart",
+          "[nav][path-smoothing]") {
+    const auto terrain = flat_map();
+    osc::map::PathfindingGrid grid(terrain, 0, false, /*cell_size=*/1);
+    // A wall of 1x1 buildings at a two metre pitch, with a metre between each.
+    for (float z = 5.5f; z < 28; z += 2.0f) grid.mark_obstacle(16.5f, z, 1, 1);
+    osc::map::Pathfinder paths(grid);
+    const auto path = paths.find_path(10.5f, 12.5f, 22.5f, 12.5f, "Land");
+    REQUIRE(path.found);
+    REQUIRE_FALSE(path.partial);
+}

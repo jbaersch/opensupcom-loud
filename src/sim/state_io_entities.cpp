@@ -414,6 +414,8 @@ void StateIO::save(StateWriter& w, const UnitCommand& c) {
     w.vec3(c.patrol_from);
     w.b(c.begun);
     w.b(c.from_guard);
+    w.b(c.from_weapon_auto);
+    w.b(c.from_station_assist);
     w.b(c.guard_returning);
     w.b(c.leash_armed);
     w.u32v(c.leash_anchor_id);
@@ -421,6 +423,7 @@ void StateIO::save(StateWriter& w, const UnitCommand& c) {
     w.b(c.form_attack);
     w.b(c.has_slot);
     w.vec3(c.slot_offset);
+    w.vec3(c.formation_center);
     w.i32v(c.target_point);
 }
 
@@ -471,6 +474,8 @@ void StateIO::load(StateReader& r, UnitCommand& c) {
     c.patrol_from = r.vec3();
     c.begun = r.b();
     c.from_guard = r.b();
+    c.from_weapon_auto = r.b();
+    c.from_station_assist = r.b();
     c.guard_returning = r.b();
     c.leash_armed = r.b();
     c.leash_anchor_id = r.u32v();
@@ -478,6 +483,7 @@ void StateIO::load(StateReader& r, UnitCommand& c) {
     c.form_attack = r.b();
     c.has_slot = r.b();
     c.slot_offset = r.vec3();
+    c.formation_center = r.vec3();
     c.target_point = r.i32v();
 }
 
@@ -487,7 +493,7 @@ void StateIO::save(StateWriter& w, const Navigator& n) {
     // sim_: set by the unit's load
     w.vec3(n.goal_);
     enum8(w, n.status_);
-    w.b(n.ended_);
+    w.u8v((n.ended_ ? 1 : 0) | (n.formation_waypoint_ ? 2 : 0));
     w.b(n.speed_through_goal_);
     w.vec3(n.air_hold_);
     w.b(n.air_hold_set_);
@@ -524,7 +530,9 @@ void StateIO::save(StateWriter& w, const Navigator& n) {
 void StateIO::load(StateReader& r, Navigator& n, SimState& sim, i32 army) {
     n.goal_ = r.vec3();
     n.status_ = enum8<Navigator::Status>(r);
-    n.ended_ = r.b();
+    const u8 flags = r.u8v();
+    n.ended_ = (flags & 1) != 0;
+    n.formation_waypoint_ = (flags & 2) != 0;
     n.speed_through_goal_ = r.b();
     n.air_hold_ = r.vec3();
     n.air_hold_set_ = r.b();
@@ -650,7 +658,7 @@ void StateIO::save(StateWriter& w, const Weapon& wp) {
     w.u32v(wp.target_entity_id);
     w.i32v(wp.aim_spot);
     w.u32v(wp.aim_spot_target);
-    w.b(wp.has_ground_target);
+    w.u8v((wp.has_ground_target ? 1 : 0) | (wp.automatic_target ? 2 : 0));
     w.vec3(wp.ground_target);
     w.b(wp.ground_from_order);
     w.u32v(wp.shots_at_target);
@@ -735,7 +743,9 @@ void StateIO::load(StateReader& r, Weapon& wp) {
     wp.target_entity_id = r.u32v();
     wp.aim_spot = r.i32v();
     wp.aim_spot_target = r.u32v();
-    wp.has_ground_target = r.b();
+    const u8 target_flags = r.u8v();
+    wp.has_ground_target = (target_flags & 1) != 0;
+    wp.automatic_target = (target_flags & 2) != 0;
     wp.ground_target = r.vec3();
     wp.ground_from_order = r.b();
     wp.shots_at_target = r.u32v();
@@ -1205,6 +1215,29 @@ void StateIO::save(StateWriter& w, const Unit& u) {
     w.b(bar.render);
     w.b(bar.hide);
     w.f32v(u.ground_speed_);
+    w.u32v(u.standoff_order_);
+    w.u32v(u.formation_yield_for_);
+    w.u32v(u.formation_yield_order_);
+    enum8(w, u.insistence_.type);
+    w.vec3(u.insistence_.position);
+    w.u32v(u.insistence_.target);
+    w.u32v(u.insistence_.order);
+    w.u32v(u.insistence_.first_tick);
+    w.u8v(u.insistence_.count);
+    for (const auto* hit : {&u.retaliation_hits_, &u.cover_hits_}) {
+        w.u32v(hit->attacker);
+        w.u32v(hit->first);
+        w.f32v(hit->damage);
+        w.u8v(hit->count);
+    }
+    enum8(w, u.reaction_.mode);
+    w.u32v(u.reaction_.target);
+    w.u32v(u.reaction_.attacker);
+    w.u32v(u.reaction_.started);
+    w.u32v(u.reaction_.last_hit);
+    w.u32v(u.reaction_.last_answer);
+    w.u32v(u.reaction_.cover_checked);
+    w.vec3(u.reaction_.position);
     w.f32v(u.target_speed_);
     w.f32v(u.top_speed_);
     w.b(u.drove_);
@@ -1609,6 +1642,29 @@ void StateIO::load(StateReader& r, Unit& u, SimState& sim) {
     bar.render = r.b();
     bar.hide = r.b();
     u.ground_speed_ = r.f32v();
+    u.standoff_order_ = r.u32v();
+    u.formation_yield_for_ = r.u32v();
+    u.formation_yield_order_ = r.u32v();
+    u.insistence_.type = enum8<CommandType>(r);
+    u.insistence_.position = r.vec3();
+    u.insistence_.target = r.u32v();
+    u.insistence_.order = r.u32v();
+    u.insistence_.first_tick = r.u32v();
+    u.insistence_.count = r.u8v();
+    for (auto* hit : {&u.retaliation_hits_, &u.cover_hits_}) {
+        hit->attacker = r.u32v();
+        hit->first = r.u32v();
+        hit->damage = r.f32v();
+        hit->count = r.u8v();
+    }
+    u.reaction_.mode = enum8<Unit::CombatResponse::Mode>(r);
+    u.reaction_.target = r.u32v();
+    u.reaction_.attacker = r.u32v();
+    u.reaction_.started = r.u32v();
+    u.reaction_.last_hit = r.u32v();
+    u.reaction_.last_answer = r.u32v();
+    u.reaction_.cover_checked = r.u32v();
+    u.reaction_.position = r.vec3();
     u.target_speed_ = r.f32v();
     u.top_speed_ = r.f32v();
     u.drove_ = r.b();

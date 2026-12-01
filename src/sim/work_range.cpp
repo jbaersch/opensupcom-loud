@@ -83,16 +83,25 @@ std::pair<f32, f32> blueprint_skirt(lua_State* L, const std::string& bp_id) {
 }
 
 f32 work_gap(const Unit& worker, const Vector3& at, f32 target_extent) {
-    const f32 dx = at.x - worker.position().x;
-    const f32 dz = at.z - worker.position().z;
+    return work_gap(worker, worker.position(), at, target_extent);
+}
+
+f32 work_gap(const Unit& worker, const Vector3& from, const Vector3& at, f32 target_extent) {
+    const f32 dx = at.x - from.x;
+    const f32 dz = at.z - from.z;
     return std::sqrt(dx * dx + dz * dz) - footprint_extent(worker) - target_extent;
 }
 
 Vector3 approach_point(const Unit& worker, const Vector3& at, f32 half_x, f32 half_z) {
+    return approach_point(worker, worker.position(), at, half_x, half_z);
+}
+
+Vector3 approach_point(const Unit& worker, const Vector3& from, const Vector3& at,
+                       f32 half_x, f32 half_z) {
     // Out from the target's centre toward the worker (straight down -z from
     // right on top of it), to where the worker's own cell clears it.
-    f32 dx = worker.position().x - at.x;
-    f32 dz = worker.position().z - at.z;
+    f32 dx = from.x - at.x;
+    f32 dz = from.z - at.z;
     const f32 len = std::sqrt(dx * dx + dz * dz);
     if (len < 1e-3f) {
         dx = 0;

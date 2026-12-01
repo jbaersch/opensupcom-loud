@@ -42,11 +42,14 @@ std::pair<f32, f32> blueprint_skirt(lua_State* L, const std::string& bp_id);
 /// The gap from `worker` to a target centred at `at` whose largest side is
 /// `target_extent`.
 f32 work_gap(const Unit& worker, const Vector3& at, f32 target_extent);
+f32 work_gap(const Unit& worker, const Vector3& from, const Vector3& at, f32 target_extent);
 
 /// Where `worker` goes to reach something centred at `at` that it must stay
 /// clear of, `half_x` by `half_z` about its centre: just outside that, on
 /// the worker's side, with room for the worker's footprint. Moho's
 /// Unit::PrepareMove picks such a cell; where exactly is a reading.
 Vector3 approach_point(const Unit& worker, const Vector3& at, f32 half_x, f32 half_z);
+Vector3 approach_point(const Unit& worker, const Vector3& from, const Vector3& at,
+                       f32 half_x, f32 half_z);
 
 } // namespace osc::sim

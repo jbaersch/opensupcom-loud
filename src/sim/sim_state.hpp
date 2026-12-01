@@ -7,6 +7,7 @@
 #include "sim/command_scheduler.hpp"
 #include "sim/economy_event.hpp"
 #include "sim/entity_registry.hpp"
+#include "sim/formation.hpp"
 #include "sim/ieffect.hpp"
 #include "sim/intel_sources.hpp"
 #include "sim/occupancy.hpp"
@@ -22,6 +23,7 @@
 #include <set>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -57,6 +59,7 @@ class BoneCache;
 class PathTables;
 class SimState;
 class Unit;
+class Weapon;
 
 /// Victory condition (game mode) governing when an army is eliminated.
 /// Maps to FA's lobby `Victory` option keys:
@@ -419,6 +422,25 @@ public:
     bool cheats_enabled();
     /// Whether cheats are on, unlogged (the user session's copy of it).
     bool cheats_option() const { return cheats_enabled_; }
+    bool standoff_enabled() const { return standoff_enabled_; }
+    bool role_formations_enabled() const { return role_formations_enabled_; }
+    bool combat_reactions_enabled() const { return combat_reactions_enabled_; }
+    bool patrol_work_enabled() const { return patrol_work_enabled_; }
+    const FormationDrive* formation_drive(u32 unit) const {
+        const auto it = role_drives_.find(unit);
+        return it == role_drives_.end() ? nullptr : &it->second;
+    }
+    bool avoids_unit_contact(const Unit& unit) const;
+    bool formation_position_occupied(const Unit& unit, const Vector3& at,
+                                     std::span<Unit* const> ignored = {}) const;
+    void replan_formation_route(const Unit& member);
+    bool avoid_formation_contact(Unit& unit, const Vector3& from, const Vector3& to);
+    u32 formation_threat_for(const Unit& unit, const Weapon& weapon) const;
+    f32 standoff_defense_reach() const { return standoff_defense_reach_; }
+    bool army_has_player(i32 army) const {
+        const auto sources = army_sources_.find(army);
+        return sources != army_sources_.end() && !sources->second.empty();
+    }
 
     // --- The game's pause (M218f), as Moho's sim takes it ---
     /// `source` asks to pause, in a beat every peer shares: taken unless
@@ -500,6 +522,10 @@ public:
 
     void set_human_input_active(bool on) { human_input_active_ = on; }
     bool human_input_active() const { return human_input_active_; }
+    /// The surface layout the local player last chose (a role formation), stamped on
+    /// each player move that names none. Local UI state: the stamped order is what
+    /// replays and networked peers receive, so it is neither saved nor checksummed.
+    void set_player_formation(std::string name) { player_formation_ = std::move(name); }
 
     /// Route an order for `unit_ids`. In multiplayer, local human orders (those
     /// issued while human input is active) go to the network sink to be
@@ -544,8 +570,9 @@ public:
     /// (M206k): a move, patrol or transport call goes to the RALLYPOINT
     /// units among them (factories) as a factory command -- their rally
     /// orders -- and to the rest as an order. Routed like route_command.
+    /// `loose`: the order as given, with no default layout (a double click).
     void route_player_command(const std::vector<u32>& unit_ids, const UnitCommand& command,
-                              bool clear_existing);
+                              bool clear_existing, bool loose = false);
     /// What each unit of a group order gets: a formation order is laid out in
     /// its slots, the group held to its slowest member's speed (M204); any
     /// other order goes to every unit as it is. Done where the sim applies
@@ -997,6 +1024,11 @@ private:
     void navigate_units(const std::vector<u32>& ids);
     /// Moho's stage B: each unit's orders, in creation order.
     void tick_unit_orders();
+    void update_formation_marches();
+    /// The turn from the order's heading that faces a visible armed enemy near `end`; none when a
+    /// heading was dragged or no enemy is in the group's reach.
+    f32 threat_turn(const std::vector<Unit*>& members, const Vector3& end) const;
+    void update_formation_threats();
     /// Moho's stage A (CTaskStage::UserFrame over Entity::TaskTick): each entity in the walk's
     /// order steps; an attached one waits for its parent and follows it.
     void update_entities();
@@ -1115,6 +1147,15 @@ private:
     std::map<i32, std::set<u32>> army_sources_;  // army -> its command sources
     u32 current_command_source_ = kEngineSource; // see current_command_source
     bool cheats_enabled_ = false;
+    bool standoff_enabled_ = false;
+    bool role_formations_enabled_ = false;
+    bool combat_reactions_enabled_ = false;
+    bool patrol_work_enabled_ = false;
+    std::map<FormationMarchKey, FormationMarch> role_marches_;
+    std::map<FormationMarchKey, std::set<u32>> role_threats_; // derived before weapons
+    std::unordered_map<u32, FormationDrive> role_drives_; // rebuilt before unit orders
+    f32 formation_sweep_reach_ = 0; // derived before motion
+    f32 standoff_defense_reach_ = 0; // derived from the world before entities step
     i32 paused_by_ = -1;               // see request_pause
     u32 pause_serial_ = 0;
     bool single_step_ = false;
@@ -1177,6 +1218,7 @@ private:
     LocalCommandSink local_command_sink_;   // set → networked multiplayer
     LocalCallbackSink local_callback_sink_; // set → networked multiplayer
     bool human_input_active_ = false;        // raised around local human input
+    std::string player_formation_;           // local player's chosen role layout
     Replay recorded_replay_;
     bool recording_ = false;
     bool playback_ = false;

@@ -741,7 +741,7 @@ void StrategicIconRenderer::append_formation_icon(const sim::Vector3& position,
                                                   const std::string& path,
                                                   const GPUTexture& texture,
                                                   const std::array<f32, 16>& vp, u32 viewport_w,
-                                                  u32 viewport_h) {
+                                                  u32 viewport_h, const std::array<f32, 3>& tint) {
     if (!strategic_zoom_active_ || !nis_icons_ || path.empty() || texture.width == 0 ||
         texture.height == 0 || viewport_w == 0 || viewport_h == 0)
         return;
@@ -752,10 +752,9 @@ void StrategicIconRenderer::append_formation_icon(const sim::Vector3& position,
         !std::isfinite(x) || !std::isfinite(y) || x < -32.0f || x > width + 32.0f || y < -32.0f ||
         y > height + 32.0f)
         return;
-    // Match the mesh preview's yellow tint, through the normal strategic
-    // icon shader, texture size and user-selected icon scale.
-    constexpr f32 tint = 216.0f / 255.0f;
-    emit_icon(std::floor(x), std::floor(y), path, texture, tint, tint, 0.0f);
+    // The mesh preview's class tint, through the normal strategic icon
+    // shader, texture size and user-selected icon scale.
+    emit_icon(std::floor(x), std::floor(y), path, texture, tint[0], tint[1], tint[2]);
 }
 
 bool StrategicIconRenderer::update(const sim::FrameView& view, const Camera& camera,
@@ -798,7 +797,7 @@ bool StrategicIconRenderer::update(const sim::FrameView& view, const Camera& cam
                 if (bp.rest.empty()) continue;
                 if (const GPUTexture* texture = tex_cache.get(bp.rest))
                     append_formation_icon(ghost.position, bp.rest, *texture, vp_matrix, viewport_w,
-                                          viewport_h);
+                                          viewport_h, formation_role_tint(ghost.role));
             }
         }
     }
