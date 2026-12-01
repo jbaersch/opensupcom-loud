@@ -486,12 +486,13 @@ bool Unit::approach_update(SimContext& ctx) {
 bool Unit::tick_orders(f64 dt, SimContext& ctx, f32 econ_eff) {
     if (ctx.sim && ctx.sim->combat_reactions_enabled() && tick_combat_reaction(ctx)) return true;
     if (formation_yield_for_ != 0) {
-        // Idle, or a formation member parked on its seat (avoid_formation_contact).
+        // A parked member can finish an existing yield after it leaves its slot.
         const auto* drive = ctx.sim ? ctx.sim->formation_drive(entity_id()) : nullptr;
-        const bool parked = drive && (drive->waiting || drive->direct_to_slot) && !drive->arrived &&
-                            !command_queue_.empty() &&
-                            drive->command == command_queue_.front().command_id;
-        const bool free = (command_queue_.empty() || parked) && !immobile_ && parent_entity_id() == 0;
+        const bool keeps_slot = drive && (drive->waiting || drive->direct_to_slot) &&
+                                !drive->arrived && !command_queue_.empty() &&
+                                drive->command == command_queue_.front().command_id;
+        const bool free =
+            (command_queue_.empty() || keeps_slot) && !immobile_ && parent_entity_id() == 0;
         const auto* entity = ctx.registry.find(formation_yield_for_);
         const auto* requester = entity && entity->is_unit() && !entity->destroyed()
                               ? static_cast<const Unit*>(entity) : nullptr;

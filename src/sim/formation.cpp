@@ -352,6 +352,14 @@ f32 flat_distance(const Vector3& a, const Vector3& b) {
     return std::sqrt(dx * dx + dz * dz);
 }
 
+bool march_member_stalled(MarchStall& stall, const Vector3& at, u32 tick) {
+    if (stall.since == 0 || flat_distance(at, stall.at) > 1.0f) {
+        stall.at = at;
+        stall.since = tick;
+    }
+    return tick - stall.since >= kMarchStallTicks;
+}
+
 class MarchRoute {
 public:
     explicit MarchRoute(const std::vector<Vector3>& points) : points_(points) {
@@ -575,19 +583,28 @@ void SimState::update_formation_marches() {
         }
         if (waiting_for_members) continue;
 
+        auto& march = role_marches_[id];
         if (army_has_player(members.front()->army())) {
             // The player's preview shows the ordered slots. Keep the orders
-            // active until everyone arrives so a unit that yields can return.
+            // active until the other units arrive or give up on a blocked slot.
             bool all_arrived = true;
             for (const Unit* member : members) {
                 const auto& order = member->command_queue().front();
-                auto& drive = role_drives_.at(member->entity_id());
+                const u32 unit = member->entity_id();
+                auto& drive = role_drives_.at(unit);
                 drive.target = order.target_pos;
                 drive.pace = order.speed_cap;
                 drive.direct_to_slot = true;
-                drive.waiting = flat_distance(member->position(), drive.target) <=
-                                kMarchArrivalTolerance;
-                all_arrived &= drive.waiting && member->formation_yield_for() == 0;
+                const auto at = member->position();
+                const bool yielding = member->formation_yield_for() != 0;
+                drive.waiting = flat_distance(at, drive.target) <= kMarchArrivalTolerance;
+                if (drive.waiting || yielding || member->deliberately_holding_route() ||
+                    member->taking_cover()) {
+                    march.member_stall.erase(unit);
+                } else {
+                    drive.unreachable = march_member_stalled(march.member_stall[unit], at, tick_count_);
+                }
+                all_arrived &= drive.waiting && !yielding;
             }
             if (all_arrived) {
                 for (const Unit* member : members)
@@ -596,7 +613,6 @@ void SimState::update_formation_marches() {
             continue;
         }
 
-        auto& march = role_marches_[id];
         Vector3 origin{};
         f32 pace = std::numeric_limits<f32>::infinity();
         f32 widest = 1;
@@ -722,15 +738,11 @@ void SimState::update_formation_marches() {
                 }
             }
             tracked->second = progress;
-            auto& stall = march.member_stall[seat.unit->entity_id()];
-            if (stall.since == 0 || flat_distance(at, stall.at) > 1.0f) {
-                stall.at = at;
-                stall.since = tick_count_;
-            }
+            const bool stalled =
+                march_member_stalled(march.member_stall[seat.unit->entity_id()], at, tick_count_);
             // The member that pins the march sits exactly `spacing` behind its
             // head, so "behind" includes that edge (a half metre of slack).
-            if (tick_count_ - stall.since >= kMarchStallTicks &&
-                progress - seat.along <= march.progress - spacing + 0.5f) {
+            if (stalled && progress - seat.along <= march.progress - spacing + 0.5f) {
                 // Boxed in behind its seat: it catches up on its own.
                 assembling.insert(seat.unit->entity_id());
                 continue;

@@ -1028,6 +1028,61 @@ TEST_CASE("A player move without a named layout follows the chosen layout's assi
     CHECK(std::hypot(second->position().x - second_slot.x, second->position().z - second_slot.z) < 1.5f);
 }
 
+TEST_CASE("A blocked player formation slot releases the other member's queued move",
+          "[role-formations][formation]") {
+    const bool moho = GENERATE(false, true);
+    CAPTURE(moho);
+    World world(moho);
+    auto& sim = world.sim;
+    osc::sim::GameSetup setup;
+    setup.options.set_bool("OpenSupComRoleFormations", true);
+    sim.set_game_setup(std::move(setup));
+    sim.set_victory_condition("sandbox");
+    sim.begin_command_sources();
+    sim.set_command_source(0, 0, true);
+    auto* blocked = world.make("tank", 25.5f, 30.5f);
+    auto* clear = world.make("tank", 25.5f, 34.5f);
+    const std::vector<u32> ids{blocked->entity_id(), clear->entity_id()};
+
+    osc::sim::UnitCommand order;
+    order.type = osc::sim::CommandType::Move;
+    order.formation = osc::sim::kRoleLine;
+    order.target_pos = {75.5f, 10, 32.5f};
+    sim.set_human_input_active(true);
+    sim.route_player_command(ids, order, true);
+    sim.set_human_input_active(false);
+    sim.tick();
+    REQUIRE_FALSE(blocked->command_queue().empty());
+    REQUIRE_FALSE(clear->command_queue().empty());
+    const auto slot = blocked->command_queue().front().target_pos;
+    const auto clear_slot = clear->command_queue().front().target_pos;
+    const auto rect = osc::sim::footprint_rect(blocked->footprint(), slot.x, slot.z);
+    osc::sim::GroundOccupant wreck;
+    wreck.caps = oc::kLand;
+    wreck.rects = {{rect.x0 - 1, rect.z0 - 1, rect.x1 + 1, rect.z1 + 1}};
+    sim.occupy_ground(9998, wreck);
+    sim.pathfinding_grid()->mark_obstacle(slot.x, slot.z, 3, 3);
+
+    osc::sim::UnitCommand follow_up;
+    follow_up.type = osc::sim::CommandType::Move;
+    follow_up.target_pos = {95.5f, 10, 34.5f};
+    sim.set_human_input_active(true);
+    sim.route_player_command({clear->entity_id()}, follow_up, false, true);
+    sim.set_human_input_active(false);
+    bool visited_slot = false;
+    for (int tick = 0; tick < 700 &&
+         (!blocked->command_queue().empty() || !clear->command_queue().empty()); ++tick) {
+        sim.tick();
+        visited_slot |= std::hypot(clear->position().x - clear_slot.x,
+                                   clear->position().z - clear_slot.z) < 1.5f;
+    }
+    CHECK(visited_slot);
+    CHECK(blocked->command_queue().empty());
+    CHECK(clear->command_queue().empty());
+    CHECK(clear->position().x > 94);
+    CHECK(std::hypot(blocked->position().x - slot.x, blocked->position().z - slot.z) > 0.6f);
+}
+
 TEST_CASE("A role line puts the toughest direct-fire units in front of lighter ones",
           "[role-formations][formation]") {
     const bool similar = GENERATE(false, true);
