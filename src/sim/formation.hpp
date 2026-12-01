@@ -79,6 +79,7 @@ struct FormationDrive {
     bool assembling = false;
     bool turning = false;
     bool unreachable = false;
+    bool direct_to_slot = false;
 };
 
 /// /lua/formations.lua's AirFormations, else its SurfaceFormations (FORMATION_GetScriptName)

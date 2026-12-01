@@ -397,7 +397,8 @@ bool Navigator::drive(Unit& unit, f32 max_speed, f64 dt, const map::Terrain* ter
     // closed-in escape route, just as Moho refuses only a valid-to-invalid
     // step. Air and Moho navigation keep their own movement contracts.
     const auto default_blocked = [&](const Vector3& to) {
-        const bool in_formation = sim_ && sim_->formation_drive(unit.entity_id());
+        const auto* drive = sim_ ? sim_->formation_drive(unit.entity_id()) : nullptr;
+        const bool in_formation = drive && (!drive->direct_to_slot || formation_waypoint_);
         if (sim_ && (in_formation || unit.formation_yield_for() ||
                      (sidestepping() && sim_->avoids_unit_contact(unit)))) {
             const bool starts_clear = formation_segment_clear(*sim_, unit, from, from);

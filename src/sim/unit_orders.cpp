@@ -488,7 +488,7 @@ bool Unit::tick_orders(f64 dt, SimContext& ctx, f32 econ_eff) {
     if (formation_yield_for_ != 0) {
         // Idle, or a formation member parked on its seat (avoid_formation_contact).
         const auto* drive = ctx.sim ? ctx.sim->formation_drive(entity_id()) : nullptr;
-        const bool parked = drive && drive->waiting && !drive->arrived &&
+        const bool parked = drive && (drive->waiting || drive->direct_to_slot) && !drive->arrived &&
                             !command_queue_.empty() &&
                             drive->command == command_queue_.front().command_id;
         const bool free = (command_queue_.empty() || parked) && !immobile_ && parent_entity_id() == 0;
@@ -648,6 +648,20 @@ std::optional<OrderStep> Unit::order_formation_march(const UnitCommand& order, S
     }
 
     const auto& requested = navigator_.goal();
+    if (drive->direct_to_slot) {
+        const bool changed = requested.x != drive->target.x || requested.z != drive->target.z;
+        if (!navigator_.is_moving() || changed) {
+            // Moho can finish at the destination cell before reaching the slot.
+            if (navigator_.ended() && !changed &&
+                formation_segment_clear(*ctx.sim, *this, position(), drive->target)) {
+                navigator_.set_formation_goal(drive->target);
+            } else {
+                set_path_goal(drive->target, ctx);
+            }
+        }
+        nav_update(drive->pace);
+        return OrderStep::Hold;
+    }
     const f32 dx = drive->target.x - requested.x, dz = drive->target.z - requested.z;
     // Keep a steering sidestep/hold already in progress. New targets are
     // close along the common route, so there is no independent long chase.

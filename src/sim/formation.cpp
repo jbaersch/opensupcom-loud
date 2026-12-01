@@ -575,6 +575,27 @@ void SimState::update_formation_marches() {
         }
         if (waiting_for_members) continue;
 
+        if (army_has_player(members.front()->army())) {
+            // The player's preview shows the ordered slots. Keep the orders
+            // active until everyone arrives so a unit that yields can return.
+            bool all_arrived = true;
+            for (const Unit* member : members) {
+                const auto& order = member->command_queue().front();
+                auto& drive = role_drives_.at(member->entity_id());
+                drive.target = order.target_pos;
+                drive.pace = order.speed_cap;
+                drive.direct_to_slot = true;
+                drive.waiting = flat_distance(member->position(), drive.target) <=
+                                kMarchArrivalTolerance;
+                all_arrived &= drive.waiting && member->formation_yield_for() == 0;
+            }
+            if (all_arrived) {
+                for (const Unit* member : members)
+                    role_drives_.at(member->entity_id()).arrived = true;
+            }
+            continue;
+        }
+
         auto& march = role_marches_[id];
         Vector3 origin{};
         f32 pace = std::numeric_limits<f32>::infinity();

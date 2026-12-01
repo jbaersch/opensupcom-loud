@@ -977,13 +977,14 @@ TEST_CASE("A solo player's move ends beside a fixed ally that holds its destinat
     CHECK(fixed->position().x == 60.5f);
 }
 
-TEST_CASE("A player move without a named layout keeps the layout the player chose",
+TEST_CASE("A player move without a named layout follows the chosen layout's assigned slots",
           "[role-formations][formation]") {
     const std::string chosen = GENERATE(std::string(osc::sim::kRoleLine),
                                         std::string(osc::sim::kRoleBox),
                                         std::string(osc::sim::kRoleColumn));
-    CAPTURE(chosen);
-    World world(false);
+    const bool moho = GENERATE(false, true);
+    CAPTURE(chosen, moho);
+    World world(moho);
     auto& sim = world.sim;
     osc::sim::GameSetup setup;
     setup.options.set_bool("OpenSupComRoleFormations", true);
@@ -1003,8 +1004,28 @@ TEST_CASE("A player move without a named layout keeps the layout the player chos
     sim.tick();
     for (const auto* member : {first, second}) {
         REQUIRE_FALSE(member->command_queue().empty());
-        CHECK(member->command_queue().front().formation == chosen);
+        const auto& assigned = member->command_queue().front();
+        CHECK(assigned.formation == chosen);
+        CHECK(assigned.formed);
+        CHECK(assigned.speed_cap == 4.0f);
+        const auto* drive = sim.formation_drive(member->entity_id());
+        REQUIRE(drive);
+        CHECK(drive->target.x == assigned.target_pos.x);
+        CHECK(drive->target.z == assigned.target_pos.z);
+        CHECK(member->navigator().goal().x == assigned.target_pos.x);
+        CHECK(member->navigator().goal().z == assigned.target_pos.z);
     }
+    const auto first_slot = first->command_queue().front().target_pos;
+    const auto second_slot = second->command_queue().front().target_pos;
+    CHECK((first_slot.x != second_slot.x || first_slot.z != second_slot.z));
+    for (int tick = 0; tick < 500 &&
+         (!first->command_queue().empty() || !second->command_queue().empty()); ++tick) {
+        sim.tick();
+    }
+    CHECK(first->command_queue().empty());
+    CHECK(second->command_queue().empty());
+    CHECK(std::hypot(first->position().x - first_slot.x, first->position().z - first_slot.z) < 1.5f);
+    CHECK(std::hypot(second->position().x - second_slot.x, second->position().z - second_slot.z) < 1.5f);
 }
 
 TEST_CASE("A role line puts the toughest direct-fire units in front of lighter ones",
