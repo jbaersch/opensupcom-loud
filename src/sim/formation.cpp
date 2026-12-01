@@ -724,15 +724,25 @@ void SimState::update_formation_marches() {
         // blocked neighbour) must not hold the rest at the start line for
         // good: once most of the group is on the route it marches, and they
         // catch up at their own speed.
-        // So must the slowest fifth of those on the route: in a dense start
-        // they jam one another, and holding the march for the worst of them
-        // keeps everyone standing. A group under five keeps every member.
+        // The quorum counts only those off the route or boxed in. On top of
+        // them, the slowest fifth of the members on the route trail when they
+        // are clearly behind the median: in a dense start they jam one
+        // another, and holding the march for the worst of them keeps everyone
+        // standing. A group under five keeps every member.
+        const bool quorum = assembling.size() * 2 <= seats.size();
         std::sort(lags.begin(), lags.end());
-        const size_t stragglers = lags.size() / kStragglerShare;
-        for (size_t i = 0; i < stragglers; ++i) assembling.insert(lags[i].second);
-        if (stragglers) slowest_seated = lags.size() > stragglers ? lags[stragglers].first
-                                                                   : route.length();
-        const bool underway = !assembling.empty() && assembling.size() * 2 <= seats.size();
+        size_t stragglers = 0;
+        if (quorum && lags.size() >= kStragglerShare) {
+            const f32 median = lags[lags.size() / 2].first;
+            const size_t most = lags.size() / kStragglerShare;
+            while (stragglers < most && lags[stragglers].first < median - 0.5f * spacing) ++stragglers;
+            for (size_t i = 0; i < stragglers; ++i) assembling.insert(lags[i].second);
+            if (stragglers) {
+                slowest_seated = lags[stragglers].first;
+                slowest_unit = lags[stragglers].second;
+            }
+        }
+        const bool underway = quorum && !assembling.empty();
         if (underway) slowest = slowest_seated;
         if ((tick_count_ + members.front()->command_queue().front().command_id) % 50 == 0) {
             spdlog::debug("Formation pace tick={} order={} progress={:.1f} of {:.1f} slowest_unit={} "
